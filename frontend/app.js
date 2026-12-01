@@ -887,6 +887,8 @@ function displayTripOnMap(tripData) {
                 openCampingSelectionModal(state.currentTrip || tripData, day.day_number);
             });
         }
+        // "Navigate" menu (Google Maps link / GPX) — driving days of a saved trip only
+        if (!stayWp && trip && trip.id) addDayNavButton(card, trip.id, day.day_number);
 
         dayCardsContainer.appendChild(card);
     });
@@ -6854,3 +6856,89 @@ window.openTravelSuggestionsModal = openTravelSuggestionsModal;
 window.closeTravelSuggestionsModal = closeTravelSuggestionsModal;
 window.checkAndAutoShowSuggestions = checkAndAutoShowSuggestions;
 window.initTravelSuggestionsControls = initTravelSuggestionsControls;
+
+
+// ── Send a day to navigation: Google Maps link / GPX download ──
+// Built with DOM nodes + textContent (no innerHTML), inserted above the campsite button.
+function addDayNavButton(card, tripId, dayNumber) {
+    const tr = (key, fallback) => {
+        const v = window.t ? window.t(key) : null;
+        return v && v !== key ? v : fallback;
+    };
+    const base = `${API_BASE}/api/trip/${encodeURIComponent(tripId)}/day/${encodeURIComponent(dayNumber)}`;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'day-nav-wrap';
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn-day-nav';
+    btn.textContent = tr('day_nav_btn', '🧭 Navigate');
+    btn.setAttribute('aria-haspopup', 'menu');
+    btn.setAttribute('aria-expanded', 'false');
+
+    const menu = document.createElement('div');
+    menu.className = 'day-nav-menu';
+    menu.setAttribute('role', 'menu');
+    menu.hidden = true;
+
+    const mapsItem = document.createElement('button');
+    mapsItem.type = 'button';
+    mapsItem.className = 'day-nav-item';
+    mapsItem.setAttribute('role', 'menuitem');
+    mapsItem.textContent = tr('day_nav_google_maps', 'Open in Google Maps');
+
+    const gpxItem = document.createElement('a');
+    gpxItem.className = 'day-nav-item';
+    gpxItem.setAttribute('role', 'menuitem');
+    gpxItem.href = `${base}/gpx`;
+    gpxItem.setAttribute('download', `vw-trip-day-${dayNumber}.gpx`);
+    gpxItem.textContent = tr('day_nav_gpx', 'Download GPX');
+
+    menu.append(mapsItem, gpxItem);
+    wrap.append(btn, menu);
+
+    const closeMenu = () => {
+        menu.hidden = true;
+        btn.setAttribute('aria-expanded', 'false');
+        document.removeEventListener('click', onOutside, true);
+    };
+    const onOutside = (e) => { if (!wrap.contains(e.target)) closeMenu(); };
+
+    // Keep clicks inside the menu from selecting the day card
+    wrap.addEventListener('click', (e) => e.stopPropagation());
+
+    btn.addEventListener('click', () => {
+        if (!menu.hidden) return closeMenu();
+        document.querySelectorAll('.day-nav-menu').forEach(m => { m.hidden = true; });
+        menu.hidden = false;
+        btn.setAttribute('aria-expanded', 'true');
+        document.addEventListener('click', onOutside, true);
+    });
+
+    mapsItem.addEventListener('click', async () => {
+        closeMenu();
+        // Open the tab right away (inside the click) so popup blockers allow it, then point it at Maps.
+        const win = window.open('', '_blank');
+        if (win) win.opener = null;
+        try {
+            const res = await fetch(`${base}/nav`);
+            const data = await res.json();
+            if (!res.ok || data.status !== 'success' || !data.google_maps_url) {
+                throw new Error(data.message || `HTTP ${res.status}`);
+            }
+            if (win) win.location.href = data.google_maps_url;
+            else window.open(data.google_maps_url, '_blank', 'noopener');
+        } catch (err) {
+            if (win) win.close();
+            console.error('[day-nav] Google Maps link failed:', err);
+            alert(tr('day_nav_error', 'Could not prepare navigation for this day.') + (err && err.message ? `\n${err.message}` : ''));
+        }
+    });
+
+    gpxItem.addEventListener('click', () => closeMenu());
+
+    const changeBtn = card.querySelector('.btn-change-camping-day');
+    if (changeBtn) card.insertBefore(wrap, changeBtn);
+    else card.appendChild(wrap);
+}

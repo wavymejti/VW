@@ -959,6 +959,73 @@ button { font-family: var(--font-body); cursor: pointer; border: none; outline: 
     transform: scale(0.98);
 }
 
+/* "Navigate" menu on a day card (Google Maps link / GPX). Opens upwards inside the card,
+   which clips overflow. */
+.day-nav-wrap {
+    position: relative;
+    margin-top: auto;
+    margin-bottom: 6px;
+    flex-shrink: 0;
+}
+.day-nav-wrap + .btn-change-camping-day {
+    margin-top: 0;
+}
+.btn-day-nav {
+    padding: 6px 10px;
+    font-size: 0.74rem;
+    font-weight: 600;
+    border-radius: 8px;
+    background: #ffffff;
+    color: #001E50;
+    border: 1.5px solid #001E50;
+    cursor: pointer;
+    width: 100%;
+    transition: background 0.15s ease, transform 0.1s ease;
+}
+.btn-day-nav:hover,
+.btn-day-nav[aria-expanded="true"] {
+    background: #EEF2F8;
+}
+.btn-day-nav:active {
+    transform: scale(0.98);
+}
+.day-nav-menu {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: calc(100% + 4px);
+    z-index: 5;
+    display: flex;
+    flex-direction: column;
+    background: #ffffff;
+    border: 1px solid #D6DEEA;
+    border-radius: 10px;
+    box-shadow: 0 6px 18px rgba(0, 30, 80, 0.15);
+    overflow: hidden;
+}
+.day-nav-menu[hidden] {
+    display: none;
+}
+.day-nav-item {
+    padding: 8px 10px;
+    font-size: 0.76rem;
+    font-weight: 600;
+    color: #001E50;
+    background: none;
+    border: none;
+    text-align: left;
+    text-decoration: none;
+    cursor: pointer;
+}
+.day-nav-item + .day-nav-item {
+    border-top: 1px solid #EEF2F8;
+}
+.day-nav-item:hover,
+.day-nav-item:focus-visible {
+    background: #001E50;
+    color: #ffffff;
+}
+
 /* ── View 3: Memory ───────────────────────────────────────── */
 #view-memory { padding: 40px; align-items: center; overflow-y: auto; }
 .memory-layout { width: 100%; max-width: 1000px; display: flex; flex-direction: column; gap: 24px; }
