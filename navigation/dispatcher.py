@@ -1709,7 +1709,8 @@ OPENAI_TOOL_DEFINITIONS = [
                 "(then along the whole day): do not ask whether to look anyway, just call it with query. "
                 "Never repeat a call with the same arguments after its result (it gives the same answer); "
                 "if nothing was found, offer another day or near=<a town on the route>, or say so plainly. "
-                "A place with its own eta: use that eta for add_route_stop."
+                "A place with its own eta: use that eta for add_route_stop. A stay day (day_number) is "
+                "searched around the campsite; those places can only be told, not added."
             ),
             "parameters": {
                 "type": "object",

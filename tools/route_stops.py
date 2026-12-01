@@ -13,6 +13,7 @@ Places near the targets come from Google Places API (New) with basic "Pro" field
 (tools/google_stops.py), ranked by how far they are off the route. See architecture/routing_sop.md.
 """
 
+import math
 from datetime import datetime, timedelta
 
 from googlemaps.convert import decode_polyline
@@ -45,6 +46,7 @@ ON_THE_WAY_RADII_M = (WIDER_RADIUS_M, QUERY_RADIUS_M)
 ON_THE_WAY_ONE_POINT_KM = 60      # a shorter day: just its middle
 MAX_ON_THE_WAY_DAYS = 6           # several days: one point (the middle) each, at most this many days
 NEAR_FAR_KM = 30                  # `near` further than this from the day's route: say it is a detour
+NEAR_ROUTE_SAME_KM = 3            # `near` closer than this to the route: its centre is on the way
 
 KIND_LABELS = {"fuel": "Fuel stop", "ev_charging": "Charging stop", "restaurant": "Lunch"}
 KIND_EMOJI = {"fuel": "⛽", "ev_charging": "🔌", "restaurant": "🍽️"}
@@ -285,15 +287,8 @@ def _geocode(name):
     return _geocoded[key]
 
 
-def _near_target(schedules, near, departure, day_number):
-    """
-    The target around `near`, on the asked day or (no day_number) the day whose route passes
-    closest. Returns (target, None) or (None, error message).
-    """
-    days = _driving_days(schedules, day_number)
-    if not days:
-        return None, (f"Day {day_number} has no driving." if day_number is not None
-                      else "No driving days to search along.")
+def _geocode_near(near):
+    """(place, None) or (None, error message)."""
     try:
         place = _geocode(near)
     except Exception as e:  # no key / GOOGLE_MAPS_MODE=off / Google error
@@ -301,6 +296,20 @@ def _near_target(schedules, near, departure, day_number):
         return None, f"Could not look up '{near}' on the map right now."
     if not place:
         return None, f"Could not find '{near}' on the map. Ask the user for a town or address."
+    return place, None
+
+
+def _near_target(schedules, near, departure, day_number):
+    """
+    The target around `near`, on the asked day or (no day_number) the day whose route passes
+    closest. Returns (target, None) or (None, error message).
+    """
+    days = _driving_days(schedules, day_number)
+    if not days:
+        return None, "No driving days to search along."
+    place, error = _geocode_near(near)
+    if error:
+        return None, error
     off, day, line, km = min(((_km(place, p), d, l, p["km"]) for d, l in days for p in l),
                              key=lambda x: x[0])
     clock = DayClock(day, line, departure)
@@ -320,7 +329,70 @@ def _near_target(schedules, near, departure, day_number):
         t["note"] = (f"{near} is about {off:.0f} km from the day {t['day_number']} route (a detour of about "
                      f"{2 * off:.0f} km there and back). The route was NOT changed: tell the user and offer to "
                      f"change the route (modify_route) if they want to go there.")
+    elif off > NEAR_ROUTE_SAME_KM:
+        # Passing by the town: also where the route comes closest (the motorway exit), not only
+        # its centre. One more call per radius; places are ranked by distance from the route.
+        t["probes"] = [t["point"], _point_at(line, km)]
     return t, None
+
+
+def _stay_place(schedules, day_number):
+    """Where the van stands on a stay day: the day's waypoint, else the end of the day before."""
+    by_day = {int(d["day_number"]): d for d in schedules}
+    for n in (day_number, day_number - 1):
+        day = by_day.get(n)
+        if not day:
+            continue
+        wps = [w for w in (day.get("waypoints") or []) if w.get("lat") is not None and w.get("lng") is not None]
+        if wps:
+            w = wps[-1]
+            return {"lat": float(w["lat"]), "lng": float(w["lng"]), "label": w.get("label") or w.get("name")}
+        if day.get("route_polyline"):
+            end = decode_polyline(day["route_polyline"])[-1]
+            return {"lat": end["lat"], "lng": end["lng"], "label": None}
+    return None
+
+
+def _stay_day_target(schedules, kind, query, near, day_number):
+    """
+    A stay day (no driving): search around the campsite (or `near`) when the user named a place
+    or wants lunch; places are ranked by distance from that point. They cannot be added to the
+    route (add_route_stop needs a driving day). Returns (target or None, error or None).
+    """
+    day = next(d for d in schedules if int(d["day_number"]) == day_number)
+    if near:
+        place, error = _geocode_near(near)
+        if error:
+            return None, error
+        around = near
+    elif query or kind == "restaurant":
+        place = _stay_place(schedules, day_number)
+        if not place:
+            return None, None
+        around = place.get("label") or "the campsite"
+    else:
+        return None, None
+    return {
+        "day_number": day_number,
+        "date": str(day.get("date") or ""),
+        "point": {"lat": place["lat"], "lng": place["lng"]},
+        "eta": None,
+        "reason": f"near {around} (stay day)",
+        "stay_day": True,
+        "anchor": {"lat": place["lat"], "lng": place["lng"]},
+        "note": (f"Day {day_number} is a stay day (no driving): these places are around {around}. "
+                 f"They can't be added to the route (add_route_stop is for driving days); just tell the user."),
+    }, None
+
+
+def _rank_key(kind, t, cand, off):
+    """Nearest to the route first; lunch searched along a short day: of the places within the same
+    km of the route, the one nearest to 12:45 first."""
+    generic = 0 if cand["name"] not in ("Fuel station", "EV charger", "Restaurant") else 1
+    if kind == "restaurant" and t.get("on_the_way") and cand.get("eta"):
+        h, m = (int(x) for x in cand["eta"].split(":"))
+        return (math.floor(off), abs(h * 60 + m - (LUNCH_AT[0] * 60 + LUNCH_AT[1])), off, generic)
+    return (round(off, 1), generic)
 
 
 def plan_route_stops(schedules, kind, vehicle=DEFAULT_VEHICLE, departure=DEFAULT_DEPARTURE,
@@ -331,6 +403,7 @@ def plan_route_stops(schedules, kind, vehicle=DEFAULT_VEHICLE, departure=DEFAULT
     searched also on days without a planned stop (along the whole day).
     `near`: a place name ("Leipzig"): one target around it, on `day_number` or the day passing
     closest; `near.off_route_km` / `far_from_route` say how far it is from the route.
+    A stay day (`day_number`): around the campsite (or `near`), see _stay_day_target.
 
     Returns:
         dict: {"status": "success", "kind", "vehicle", "departure", "targets": [...]}
@@ -340,6 +413,15 @@ def plan_route_stops(schedules, kind, vehicle=DEFAULT_VEHICLE, departure=DEFAULT
         return {"status": "error", "message": f"Unknown stop type '{kind}' (fuel, ev_charging, restaurant)."}
     query = (query or "").strip()[:60] or None
     near = (near or "").strip()[:80] or None
+    if day_number is not None:
+        numbers = sorted(int(d["day_number"]) for d in schedules)
+        try:
+            day_number = int(day_number)
+        except (TypeError, ValueError):
+            return {"status": "error", "message": f"Day '{day_number}' is not a day number."}
+        if day_number not in numbers:
+            return {"status": "error", "message": (f"Trip has days {numbers[0]}–{numbers[-1]}."
+                                                   if numbers else "The trip has no days.")}
     base = {"status": "success", "kind": kind, "vehicle": vehicle if vehicle in VEHICLES else DEFAULT_VEHICLE,
             "vehicle_label": (VEHICLES.get(vehicle) or VEHICLES[DEFAULT_VEHICLE])["label"],
             "departure": "%02d:%02d" % _departure(departure)}
@@ -347,6 +429,19 @@ def plan_route_stops(schedules, kind, vehicle=DEFAULT_VEHICLE, departure=DEFAULT
         base["query"] = query
     if near:
         base["near"] = near
+    stay_day = day_number is not None and not _driving_days(schedules, day_number)
+    if stay_day:
+        target, error = _stay_day_target(schedules, kind, query, near, day_number)
+        if error:
+            return {"status": "error", "message": error}
+        targets = [target] if target else []
+        if not target:
+            base["targets"] = []
+            base["message"] = f"Day {day_number} is a stay day (no driving)."
+            base["note"] = ("Nothing was searched. Offer near=<the campsite's town or another town> with query, "
+                            "or another day. Do not repeat this call unchanged.")
+            return base
+    elif near:
         target, error = _near_target(schedules, near, departure, day_number)
         if error:
             return {"status": "error", "message": error}
@@ -364,11 +459,13 @@ def plan_route_stops(schedules, kind, vehicle=DEFAULT_VEHICLE, departure=DEFAULT
         base["message"] = {"fuel": "No fuel stop needed on these days.",
                            "ev_charging": "No charging stop needed on these days.",
                            "restaurant": "These days end before lunchtime."}[kind]
-        if not query:
+        if not query and _driving_days(schedules, day_number):
             # For the chat model: "look anyway?" + the same call again gave the same answer.
             base["note"] = ("Nothing was searched. If the user still wants a place, call again WITH query "
                             "(what they want, e.g. \"McDonald's\", \"restaurant\", \"Shell\"): then the "
                             "whole day is searched. Do not repeat this call unchanged.")
+        elif not _driving_days(schedules, day_number):
+            base["message"] = "No driving days to search along."
         return base
 
     lines = {int(d["day_number"]): (d, l) for d, l in _driving_days(schedules)}
@@ -382,23 +479,33 @@ def plan_route_stops(schedules, kind, vehicle=DEFAULT_VEHICLE, departure=DEFAULT
         return {"status": "error", "message": "Place search is not available right now. Try again in a moment."}
 
     for t in targets:
-        day, line = lines[t["day_number"]]
+        anchor = t.pop("anchor", None)
         probes = _probes(t)
         reach = _target_radii(t, query)[-1] / 1000
         near_t = [p for p in found if any(_km(pt, p) <= reach for pt in probes)]
-        own_eta = bool(t.get("probes") or t.get("near"))
-        clock = DayClock(day, line, departure) if own_eta else None
+        if anchor:
+            day = line = clock = None
+            own_eta = False
+        else:
+            day, line = lines[t["day_number"]]
+            own_eta = bool(t.get("probes") or t.get("near"))
+            clock = DayClock(day, line, departure) if own_eta else None
         ranked = []
         for p in near_t:
+            if anchor:
+                # Stay day: no route to measure from; distance from the campsite / the town.
+                dist = _km(anchor, p)
+                cand = {**p, "from_point_km": round(dist, 1)}
+                ranked.append(((round(dist, 1), 0), cand))
+                continue
             off = _off_route_km(p, line)
-            key = (round(off, 1), 0 if p["name"] not in ("Fuel station", "EV charger", "Restaurant") else 1)
             cand = {**p, "off_route_km": round(off, 1)}
             if own_eta:
                 # Searched along the day / around a town: each place has its own time on the day.
                 on_line = min(line, key=lambda q: _km(q, p))
                 cand["eta"] = clock.clock(on_line["km"]).strftime("%H:%M")
                 cand["detour_km"] = round(2 * off, 1)
-            ranked.append((key, cand))
+            ranked.append((_rank_key(kind, t, cand, off), cand))
         ranked.sort(key=lambda x: x[0])
         seen, cands = set(), []
         for _, p in ranked:
@@ -409,9 +516,10 @@ def plan_route_stops(schedules, kind, vehicle=DEFAULT_VEHICLE, departure=DEFAULT
             if len(cands) == CANDIDATES_PER_TARGET:
                 break
         t["candidates"] = cands
-        if (query or near) and not cands:
+        if (query or near or anchor) and not cands:
             what = query or {"fuel": "fuel station", "ev_charging": "charger", "restaurant": "restaurant"}[kind]
-            where = (f"{near}" if t.get("near") else "the day's route" if t.get("probes") else "this point")
+            where = (f"{near}" if near else "the campsite" if anchor
+                     else "the day's route" if t.get("probes") else "this point")
             nothing = (f"No {what} within {int(reach)} km of {where}. The same call gives the same result: "
                        f"offer another day or a town on the route (near), or say so.")
             t["note"] = f"{t['note']} {nothing}" if t.get("note") else nothing

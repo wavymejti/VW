@@ -139,10 +139,93 @@ def test_ev_brand_on_a_short_day(calls):
     assert res["targets"][0]["reason"] == "on the way (no charging needed on this day)"
 
 
-def test_stay_day_with_query_has_no_target(calls):
-    trip = [_day(1, 3.0, 230), {"day_number": 2, "route_polyline": None, "waypoints": [{"type": "stay"}]}]
-    res = rs.plan_route_stops(trip, "restaurant", day_number=2, query="McDonald's")
-    assert res["targets"] == [] and calls["calls"] == []
+def _with_stay(stay_wps=None):
+    return [_day(1, 3.0, 230), {"day_number": 2, "route_polyline": None,
+                                "waypoints": stay_wps if stay_wps is not None else
+                                [{"type": "stay", "label": "Camp Elbe", "lat": 51.0, "lng": 12.0}]},
+            _day(3, 3.0, 230, start=(51.0, 12.0))]
+
+
+def test_stay_day_with_query_searches_around_the_campsite(calls):
+    calls["places"] = lambda kind, points, r, q: [_mc_at(points[0], 0.03)]
+    res = rs.plan_route_stops(_with_stay(), "restaurant", day_number=2, query="McDonald's")
+    [t] = res["targets"]
+    assert t["stay_day"] and t["reason"] == "near Camp Elbe (stay day)" and t["eta"] is None
+    assert t["point"] == {"lat": 51.0, "lng": 12.0} and "anchor" not in t
+    assert calls["calls"] == [(1, 5000, "McDonald's")]
+    c = t["candidates"][0]
+    assert 3 < c["from_point_km"] < 4 and "off_route_km" not in c and "eta" not in c
+    assert "can't be added" in t["note"] and "before lunchtime" not in res.get("message", "")
+
+
+def test_stay_day_without_coordinates_uses_the_end_of_the_day_before(calls):
+    res = rs.plan_route_stops(_with_stay([{"type": "stay"}]), "restaurant", day_number=2)
+    t = res["targets"][0]
+    assert t["reason"] == "near the campsite (stay day)" and abs(t["point"]["lng"] - 8.21) < 0.01
+    assert calls["calls"] == [(1, 5000, None), (1, 15000, None)]  # lunch: searched even without query
+
+
+def test_stay_day_fuel_without_query_is_said_without_promising_query(calls):
+    res = rs.plan_route_stops(_with_stay(), "fuel", day_number=2)
+    assert res["status"] == "success" and res["targets"] == []
+    assert res["message"] == "Day 2 is a stay day (no driving)."
+    assert "near=" in res["note"] and "whole day is searched" not in res["note"]
+    assert calls["calls"] == []
+
+
+def test_stay_day_near_a_town(monkeypatch, calls):
+    _geo(monkeypatch, 51.05, 13.0)
+    calls["places"] = lambda kind, points, r, q: [_mc_at(points[0])]
+    res = rs.plan_route_stops(_with_stay(), "restaurant", day_number=2, query="McDonald's", near="Dresden")
+    t = res["targets"][0]
+    assert t["reason"] == "near Dresden (stay day)" and t["candidates"][0]["from_point_km"] == 0.0
+
+
+@pytest.mark.parametrize("day", [12, 0, "x"])
+def test_day_outside_the_trip_is_an_error(calls, day):
+    res = rs.plan_route_stops(_with_stay(), "restaurant", day_number=day, query="McDonald's")
+    assert res["status"] == "error" and calls["calls"] == []
+    if day != "x":
+        assert res["message"] == "Trip has days 1–3."
+
+
+def test_query_hint_only_when_there_is_a_day_to_search(calls):
+    only_stay = [{"day_number": 1, "route_polyline": None, "waypoints": [{"type": "stay"}]}]
+    res = rs.plan_route_stops(only_stay, "fuel")
+    assert res["targets"] == [] and "note" not in res and res["message"] == "No driving days to search along."
+
+
+def test_add_route_stop_refuses_a_stay_day(monkeypatch):
+    """Stay-day places are only told to the user: add_route_stop rejects the day."""
+    from navigation import route_stop_add
+
+    class Conn:
+        def execute(self, *a, **k):
+            class R:
+                def fetchone(self):
+                    return ("d2", [{"type": "stay", "lat": 51.0, "lng": 12.0}], None)
+            return R()
+
+    class Begin:
+        def __enter__(self):
+            return Conn()
+
+        def __exit__(self, *a):
+            return False
+
+    monkeypatch.setattr("tools.trip_store.get_trip_data", lambda tid: {"daily_schedules": []})
+    monkeypatch.setattr("tools.db.get_engine", lambda: type("E", (), {"begin": lambda self: Begin()})())
+    res = route_stop_add.add_route_stop("t", 2, {"name": "McDonald's", "lat": 51.0, "lng": 12.03},
+                                        "restaurant", None)
+    assert res == {"status": "error", "message": "Day 2 has no driving."}
+
+
+def test_lunch_on_a_short_day_prefers_the_place_nearest_to_lunchtime(calls):
+    # three McDonald's right at the route: start, middle, end of a 3.2 h day
+    calls["places"] = lambda kind, points, r, q: [_mc_at(p, 0.003, f"mc{i}") for i, p in enumerate(points)]
+    res = rs.plan_route_stops([_day(2, 3.2, 260)], "restaurant", query="McDonald's")
+    etas = [c["eta"] for c in res["targets"][0]["candidates"]]
+    assert etas == sorted(etas, reverse=True)                     # the later, the nearer to 12:45
 
 
 # ── near ─────────────────────────────────────────────────────────────────────
@@ -166,7 +249,8 @@ def test_near_a_town_on_the_route_picks_the_closest_day(monkeypatch, calls):
     assert t["day_number"] == 2 and t["reason"] == "near Dresden"
     assert t["near"]["off_route_km"] < 6 and not t.get("far_from_route")
     assert abs(t["km"] - 70) < 3
-    assert calls["calls"] == [(1, 5000, "McDonald's")]       # around the town, the usual radii
+    # the town and the route's closest point to it (the motorway exit), the usual radii
+    assert calls["calls"] == [(2, 5000, "McDonald's")]
     assert t["candidates"][0]["off_route_km"] < 4 and t["candidates"][0]["eta"]
     rs.plan_route_stops(trip, "restaurant", query="McDonald's", near="dresden ")
     assert seen == ["Dresden"]                               # geocoded once
@@ -181,6 +265,7 @@ def test_near_far_from_the_route_is_said_and_route_not_changed(monkeypatch, call
     assert t["far_from_route"] is True and t["near"]["off_route_km"] > 60
     assert "NOT changed" in t["note"] and "modify_route" in t["note"]
     assert t["candidates"][0]["off_route_km"] > 60 and t["candidates"][0]["detour_km"] > 120
+    assert calls["calls"] == [(1, 5000, "McDonald's")]       # far away: only the town
     assert trip[0]["route_polyline"] == _line_km((51.0, 12.0), 260)
 
 
@@ -207,9 +292,17 @@ def test_near_not_found_or_geocoding_off(monkeypatch, calls):
 
 
 def test_near_without_query_searches_by_type(monkeypatch, calls):
-    _geo(monkeypatch, 50.0, 6.0)
+    _geo(monkeypatch, 50.0, 6.0)                             # on the route: the town alone
     rs.plan_route_stops([_day(1, 3.0, 230)], "fuel", near="Aachen")
     assert calls["calls"][0] == (1, 5000, None)
+
+
+def test_near_prefers_the_place_at_the_motorway_over_the_centre(monkeypatch, calls):
+    _geo(monkeypatch, 50.12, 6.0)                            # ~13 km off the route
+    centre, exit_ = {"lat": 50.12, "lng": 6.0}, {"lat": 50.0, "lng": 6.0}
+    calls["places"] = lambda kind, points, r, q: [_mc_at(centre, 0.0, "town"), _mc_at(exit_, 0.005, "exit")]
+    t = rs.plan_route_stops([_day(1, 3.0, 230)], "restaurant", query="McDonald's", near="Town")["targets"][0]
+    assert [c["place_id"] for c in t["candidates"]] == ["exit", "town"]
 
 
 # ── chat tool and endpoint ───────────────────────────────────────────────────
