@@ -887,8 +887,9 @@ function displayTripOnMap(tripData) {
                 openCampingSelectionModal(state.currentTrip || tripData, day.day_number);
             });
         }
-        // "Navigate" menu (Google Maps link / GPX) — driving days of a saved trip only
-        if (!stayWp && trip && trip.id) addDayNavButton(card, trip.id, day.day_number);
+        // "Navigate" menu (Google Maps link / GPX) — driving days of a trip saved to an account
+        // (an anonymous trip has an id but no user_id, and the endpoints need the owner)
+        if (!stayWp && trip && trip.id && trip.user_id) addDayNavButton(card, trip.id, day.day_number);
 
         dayCardsContainer.appendChild(card);
     });
@@ -6888,11 +6889,10 @@ function addDayNavButton(card, tripId, dayNumber) {
     mapsItem.setAttribute('role', 'menuitem');
     mapsItem.textContent = tr('day_nav_google_maps', 'Open in Google Maps');
 
-    const gpxItem = document.createElement('a');
+    const gpxItem = document.createElement('button');
+    gpxItem.type = 'button';
     gpxItem.className = 'day-nav-item';
     gpxItem.setAttribute('role', 'menuitem');
-    gpxItem.href = `${base}/gpx`;
-    gpxItem.setAttribute('download', `vw-trip-day-${dayNumber}.gpx`);
     gpxItem.textContent = tr('day_nav_gpx', 'Download GPX');
 
     menu.append(mapsItem, gpxItem);
@@ -6916,6 +6916,15 @@ function addDayNavButton(card, tripId, dayNumber) {
         document.addEventListener('click', onOutside, true);
     });
 
+    // A JSON error from the endpoint → readable message (401: logged out meanwhile)
+    const failMessage = async (res) => {
+        if (res.status === 401) return tr('day_nav_login', 'Log in to send this day to navigation.');
+        try { return (await res.json()).message || `HTTP ${res.status}`; } catch (e) { return `HTTP ${res.status}`; }
+    };
+    const showError = (msg) => {
+        alert(tr('day_nav_error', 'Could not prepare navigation for this day.') + (msg ? `\n${msg}` : ''));
+    };
+
     mapsItem.addEventListener('click', async () => {
         closeMenu();
         // Open the tab right away (inside the click) so popup blockers allow it, then point it at Maps.
@@ -6923,20 +6932,37 @@ function addDayNavButton(card, tripId, dayNumber) {
         if (win) win.opener = null;
         try {
             const res = await fetch(`${base}/nav`);
+            if (!res.ok) throw new Error(await failMessage(res));
             const data = await res.json();
-            if (!res.ok || data.status !== 'success' || !data.google_maps_url) {
-                throw new Error(data.message || `HTTP ${res.status}`);
-            }
+            if (data.status !== 'success' || !data.google_maps_url) throw new Error(data.message || 'No link');
             if (win) win.location.href = data.google_maps_url;
             else window.open(data.google_maps_url, '_blank', 'noopener');
         } catch (err) {
             if (win) win.close();
             console.error('[day-nav] Google Maps link failed:', err);
-            alert(tr('day_nav_error', 'Could not prepare navigation for this day.') + (err && err.message ? `\n${err.message}` : ''));
+            showError(err && err.message);
         }
     });
 
-    gpxItem.addEventListener('click', () => closeMenu());
+    // fetch → blob, so an error response isn't saved as a .gpx file
+    gpxItem.addEventListener('click', async () => {
+        closeMenu();
+        try {
+            const res = await fetch(`${base}/gpx`);
+            if (!res.ok) throw new Error(await failMessage(res));
+            const url = URL.createObjectURL(await res.blob());
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `vw-trip-day-${dayNumber}.gpx`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 10000);
+        } catch (err) {
+            console.error('[day-nav] GPX download failed:', err);
+            showError(err && err.message);
+        }
+    });
 
     const changeBtn = card.querySelector('.btn-change-camping-day');
     if (changeBtn) card.insertBefore(wrap, changeBtn);
