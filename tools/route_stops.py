@@ -6,6 +6,9 @@ time in proportion to distance, and short breaks. Target points:
 - fuel:        when ~75% of the tank range is used (the tank carries over between days);
 - ev_charging: when the battery reaches ~20% (full every morning, fast charge to 80%);
 - restaurant:  lunch, where the clock reaches ~12:45 (days that end before 12:30 get none).
+When the user names a place (`query`: McDonald's, Shell, pizza), a day without such a point is
+still searched: along the whole day (see _on_the_way_targets). `near` ("Leipzig") searches
+around that place instead, and says how far it is from the day's route.
 Places near the targets come from Google Places API (New) with basic "Pro" fields only
 (tools/google_stops.py), ranked by how far they are off the route. See architecture/routing_sop.md.
 """
@@ -33,6 +36,15 @@ QUERY_RADIUS_M = 30000        # a named place (McDonald's, Shell) is worth a lon
 LUNCH_MIN_LEFT_H = 0.5        # lunch this close to the day's end -> eat at the destination
 CANDIDATES_PER_TARGET = 3
 FALLBACK_KMH = 75.0
+
+# A named place on a day without a planned stop (short day, no fuel needed): the whole day is
+# searched, from up to 3 points (1/4, 1/2, 3/4 of the day), so a McDonald's 100 km further on is
+# found too. 15 km first, then 30 km: at most 6 Text Search calls for the day (3 when found).
+ON_THE_WAY_AT = (0.25, 0.5, 0.75)
+ON_THE_WAY_RADII_M = (WIDER_RADIUS_M, QUERY_RADIUS_M)
+ON_THE_WAY_ONE_POINT_KM = 60      # a shorter day: just its middle
+MAX_ON_THE_WAY_DAYS = 6           # several days: one point (the middle) each, at most this many days
+NEAR_FAR_KM = 30                  # `near` further than this from the day's route: say it is a detour
 
 KIND_LABELS = {"fuel": "Fuel stop", "ev_charging": "Charging stop", "restaurant": "Lunch"}
 KIND_EMOJI = {"fuel": "⛽", "ev_charging": "🔌", "restaurant": "🍽️"}
@@ -191,22 +203,134 @@ def _radii(query):
     return (SEARCH_RADIUS_M, WIDER_RADIUS_M, QUERY_RADIUS_M) if query else (SEARCH_RADIUS_M, WIDER_RADIUS_M)
 
 
+def _probes(t):
+    return t.get("probes") or [t["point"]]
+
+
+def _target_radii(t, query):
+    return t.get("search_radii") or _radii(query)
+
+
 def _search(kind, targets, query=None):
-    """Places near the targets: 5 km first, then wider around the targets still left empty."""
+    """
+    Places near the targets: 5 km first, then wider around the targets still left empty.
+    A target searched along its day (`probes`) starts at 15 km (`search_radii`).
+    """
     found, left = [], list(targets)
-    for radius in _radii(query):
-        if not left:
-            break
-        found += google_stops.find_places(kind, [t["point"] for t in left], radius, query=query)
-        left = [t for t in left if not any(_km(t["point"], p) <= radius / 1000 + 0.5 for p in found)]
+    for radius in sorted({r for t in targets for r in _target_radii(t, query)}):
+        batch = [t for t in left if radius in _target_radii(t, query)]
+        if not batch:
+            continue
+        found += google_stops.find_places(kind, [p for t in batch for p in _probes(t)], radius, query=query)
+        left = [t for t in left if t not in batch or not any(
+            _km(pt, p) <= radius / 1000 + 0.5 for pt in _probes(t) for p in found)]
     return found
 
 
+def _no_clock_stop_reason(kind, clock):
+    if kind == "restaurant":
+        if clock.clock(clock.length) < datetime(2000, 1, 1, *LUNCH_EARLIEST):
+            return "the day ends before lunchtime"
+        return "lunchtime is too close to the day's end"
+    return {"fuel": "no fuel stop needed on this day",
+            "ev_charging": "no charging needed on this day"}[kind]
+
+
+def _on_the_way_targets(schedules, kind, departure, day_number, targets):
+    """
+    A named place asked for on days without a planned stop: one target per such day, searched
+    from up to 3 points along it. Lunch is per day, so every driving day without a lunch point
+    gets one; fuel / charging only when no stop at all is planned in the asked days.
+    Returns (targets, days left out because of MAX_ON_THE_WAY_DAYS).
+    """
+    if kind != "restaurant" and targets:
+        return [], []
+    have = {t["day_number"] for t in targets}
+    missing = [(d, l) for d, l in _driving_days(schedules, day_number) if int(d["day_number"]) not in have]
+    missing, left_out = missing[:MAX_ON_THE_WAY_DAYS], missing[MAX_ON_THE_WAY_DAYS:]
+    out = []
+    for day, line in missing:
+        clock = DayClock(day, line, departure)
+        at = ON_THE_WAY_AT if len(missing) == 1 and clock.length >= ON_THE_WAY_ONE_POINT_KM else (0.5,)
+        km = clock.length * 0.5
+        out.append({
+            "day_number": int(day["day_number"]),
+            "date": str(day.get("date") or ""),
+            "km": round(km, 1),
+            "point": _point_at(line, km),
+            "eta": clock.clock(km).strftime("%H:%M"),
+            "after_driving": _fmt_duration(clock.driving_h(km)),
+            "reason": f"on the way ({_no_clock_stop_reason(kind, clock)})",
+            "on_the_way": True,
+            "probes": [_point_at(line, clock.length * f) for f in at],
+            "search_radii": ON_THE_WAY_RADII_M,
+        })
+    return out, [int(d["day_number"]) for d, _ in left_out]
+
+
+_geocoded = {}
+
+
+def _geocode(name):
+    """{"lat", "lng", "address"} of a place name (Google Geocoding, cached), or None."""
+    from tools import maps_client
+    key = name.strip().lower()
+    if key not in _geocoded:
+        res = maps_client.get_client().geocode(name)
+        if not res:
+            return None
+        loc = res[0]["geometry"]["location"]
+        _geocoded[key] = {"lat": float(loc["lat"]), "lng": float(loc["lng"]),
+                          "address": res[0].get("formatted_address") or name}
+    return _geocoded[key]
+
+
+def _near_target(schedules, near, departure, day_number):
+    """
+    The target around `near`, on the asked day or (no day_number) the day whose route passes
+    closest. Returns (target, None) or (None, error message).
+    """
+    days = _driving_days(schedules, day_number)
+    if not days:
+        return None, (f"Day {day_number} has no driving." if day_number is not None
+                      else "No driving days to search along.")
+    try:
+        place = _geocode(near)
+    except Exception as e:  # no key / GOOGLE_MAPS_MODE=off / Google error
+        print(f"[route_stops] geocode {near!r}: {e}")
+        return None, f"Could not look up '{near}' on the map right now."
+    if not place:
+        return None, f"Could not find '{near}' on the map. Ask the user for a town or address."
+    off, day, line, km = min(((_km(place, p), d, l, p["km"]) for d, l in days for p in l),
+                             key=lambda x: x[0])
+    clock = DayClock(day, line, departure)
+    t = {
+        "day_number": int(day["day_number"]),
+        "date": str(day.get("date") or ""),
+        "km": round(km, 1),
+        "point": {"lat": place["lat"], "lng": place["lng"]},
+        "eta": clock.clock(km).strftime("%H:%M"),
+        "after_driving": _fmt_duration(clock.driving_h(km)),
+        "reason": f"near {near}",
+        "near": {"name": near, "address": place["address"], "lat": place["lat"], "lng": place["lng"],
+                 "off_route_km": round(off, 1)},
+    }
+    if off > NEAR_FAR_KM:
+        t["far_from_route"] = True
+        t["note"] = (f"{near} is about {off:.0f} km from the day {t['day_number']} route (a detour of about "
+                     f"{2 * off:.0f} km there and back). The route was NOT changed: tell the user and offer to "
+                     f"change the route (modify_route) if they want to go there.")
+    return t, None
+
+
 def plan_route_stops(schedules, kind, vehicle=DEFAULT_VEHICLE, departure=DEFAULT_DEPARTURE,
-                     day_number=None, query=None):
+                     day_number=None, query=None, near=None):
     """
     Targets with up to CANDIDATES_PER_TARGET places each (nearest to the route first).
-    `query`: a name, brand or cuisine the user wants ("McDonald's", "Shell", "pizza").
+    `query`: a name, brand or cuisine the user wants ("McDonald's", "Shell", "pizza"); it is
+    searched also on days without a planned stop (along the whole day).
+    `near`: a place name ("Leipzig"): one target around it, on `day_number` or the day passing
+    closest; `near.off_route_km` / `far_from_route` say how far it is from the route.
 
     Returns:
         dict: {"status": "success", "kind", "vehicle", "departure", "targets": [...]}
@@ -215,19 +339,39 @@ def plan_route_stops(schedules, kind, vehicle=DEFAULT_VEHICLE, departure=DEFAULT
     if kind not in KIND_LABELS:
         return {"status": "error", "message": f"Unknown stop type '{kind}' (fuel, ev_charging, restaurant)."}
     query = (query or "").strip()[:60] or None
-    targets = find_targets(schedules, kind, vehicle, departure, day_number)
+    near = (near or "").strip()[:80] or None
     base = {"status": "success", "kind": kind, "vehicle": vehicle if vehicle in VEHICLES else DEFAULT_VEHICLE,
             "vehicle_label": (VEHICLES.get(vehicle) or VEHICLES[DEFAULT_VEHICLE])["label"],
-            "departure": "%02d:%02d" % _departure(departure), "targets": targets}
+            "departure": "%02d:%02d" % _departure(departure)}
     if query:
         base["query"] = query
+    if near:
+        base["near"] = near
+        target, error = _near_target(schedules, near, departure, day_number)
+        if error:
+            return {"status": "error", "message": error}
+        targets = [target]
+    else:
+        targets = find_targets(schedules, kind, vehicle, departure, day_number)
+        if query:
+            extra, left_out = _on_the_way_targets(schedules, kind, departure, day_number, targets)
+            targets = sorted(targets + extra, key=lambda t: (t["day_number"], t["km"]))
+            if left_out:
+                base["note"] = (f"Days {', '.join(map(str, left_out))} were not searched (too many at once): "
+                                f"ask for them with day_number.")
+    base["targets"] = targets
     if not targets:
         base["message"] = {"fuel": "No fuel stop needed on these days.",
                            "ev_charging": "No charging stop needed on these days.",
                            "restaurant": "These days end before lunchtime."}[kind]
+        if not query:
+            # For the chat model: "look anyway?" + the same call again gave the same answer.
+            base["note"] = ("Nothing was searched. If the user still wants a place, call again WITH query "
+                            "(what they want, e.g. \"McDonald's\", \"restaurant\", \"Shell\"): then the "
+                            "whole day is searched. Do not repeat this call unchanged.")
         return base
 
-    lines = {int(d["day_number"]): l for d, l in _driving_days(schedules)}
+    lines = {int(d["day_number"]): (d, l) for d, l in _driving_days(schedules)}
     if not google_stops.available():
         return {"status": "error", "message": "Place search needs Google Places (GOOGLE_MAPS_API_KEY and "
                                               "GOOGLE_MAPS_MODE basic or full)."}
@@ -238,13 +382,23 @@ def plan_route_stops(schedules, kind, vehicle=DEFAULT_VEHICLE, departure=DEFAULT
         return {"status": "error", "message": "Place search is not available right now. Try again in a moment."}
 
     for t in targets:
-        line = lines[t["day_number"]]
-        near = [p for p in found if _km(t["point"], p) <= _radii(query)[-1] / 1000]
+        day, line = lines[t["day_number"]]
+        probes = _probes(t)
+        reach = _target_radii(t, query)[-1] / 1000
+        near_t = [p for p in found if any(_km(pt, p) <= reach for pt in probes)]
+        own_eta = bool(t.get("probes") or t.get("near"))
+        clock = DayClock(day, line, departure) if own_eta else None
         ranked = []
-        for p in near:
+        for p in near_t:
             off = _off_route_km(p, line)
             key = (round(off, 1), 0 if p["name"] not in ("Fuel station", "EV charger", "Restaurant") else 1)
-            ranked.append((key, {**p, "off_route_km": round(off, 1)}))
+            cand = {**p, "off_route_km": round(off, 1)}
+            if own_eta:
+                # Searched along the day / around a town: each place has its own time on the day.
+                on_line = min(line, key=lambda q: _km(q, p))
+                cand["eta"] = clock.clock(on_line["km"]).strftime("%H:%M")
+                cand["detour_km"] = round(2 * off, 1)
+            ranked.append((key, cand))
         ranked.sort(key=lambda x: x[0])
         seen, cands = set(), []
         for _, p in ranked:
@@ -255,8 +409,14 @@ def plan_route_stops(schedules, kind, vehicle=DEFAULT_VEHICLE, departure=DEFAULT
             if len(cands) == CANDIDATES_PER_TARGET:
                 break
         t["candidates"] = cands
-        if query and not cands:
-            t["note"] = f"No {query} within {QUERY_RADIUS_M // 1000} km of this point."
+        if (query or near) and not cands:
+            what = query or {"fuel": "fuel station", "ev_charging": "charger", "restaurant": "restaurant"}[kind]
+            where = (f"{near}" if t.get("near") else "the day's route" if t.get("probes") else "this point")
+            nothing = (f"No {what} within {int(reach)} km of {where}. The same call gives the same result: "
+                       f"offer another day or a town on the route (near), or say so.")
+            t["note"] = f"{t['note']} {nothing}" if t.get("note") else nothing
+        t.pop("probes", None)
+        t.pop("search_radii", None)
     return base
 
 

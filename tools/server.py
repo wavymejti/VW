@@ -1047,7 +1047,7 @@ def api_route_stops():
     Where and when to stop for fuel / EV charging / lunch along the current trip.
 
     Body: {"trip_id", "kind": "fuel" | "ev_charging" | "restaurant", "vehicle", "departure",
-           "day_number" (optional), "conversation_id"}. Places come from Google Places
+           "day_number" (optional), "query" / "near" (optional), "conversation_id"}. Places come from Google Places
     (basic fields only). Unsaved trips use the route planned in this chat.
     """
     from tools.route_stops import plan_route_stops, schedules_from_rows
@@ -1067,7 +1067,7 @@ def api_route_stops():
     vehicle = data.get("vehicle") or remembered_vehicle(session.get("user_id")) or "diesel"
     result = plan_route_stops(schedules, data.get("kind"), vehicle,
                               data.get("departure") or "09:00", data.get("day_number"),
-                              query=data.get("query"))
+                              query=data.get("query"), near=data.get("near"))
     result["saved_trip"] = bool(trip)
     from tools import mapillary_client
     result["photos"] = mapillary_client.available()

@@ -251,7 +251,7 @@ def _handle_find_route_stops(arguments):
         return {"status": "error", "code": "not_saved", "message": "No planned route to search along."}
     result = plan_route_stops(schedules, arguments.get("kind"), arguments.get("vehicle") or "diesel",
                               arguments.get("departure") or "09:00", arguments.get("day_number"),
-                              query=arguments.get("query"))
+                              query=arguments.get("query"), near=arguments.get("near"))
     if result.get("status") == "success":
         result["saved_trip"] = bool(data)
     return result
@@ -1704,7 +1704,12 @@ OPENAI_TOOL_DEFINITIONS = [
                 "vehicle's range. Leave vehicle out to use the van the user is remembered to travel in "
                 "(diesel T6.1 if unknown); set it only when the user names another one. Returns per day the planned time, the reason "
                 "and up to 3 places (Google Places) nearest to the route. Tell the user the time and "
-                "the best option per stop; add one only when the user wants it (add_route_stop)."
+                "the best option per stop; add one only when the user wants it (add_route_stop). "
+                "With query it always searches, also on days that end before lunchtime or need no fuel "
+                "(then along the whole day): do not ask whether to look anyway, just call it with query. "
+                "Never repeat a call with the same arguments after its result (it gives the same answer); "
+                "if nothing was found, offer another day or near=<a town on the route>, or say so plainly. "
+                "A place with its own eta: use that eta for add_route_stop."
             ),
             "parameters": {
                 "type": "object",
@@ -1718,7 +1723,13 @@ OPENAI_TOOL_DEFINITIONS = [
                     "query": {"type": "string", "description": (
                         "A name, brand or cuisine the user asked for, e.g. \"McDonald's\", \"Shell\", "
                         "\"IONITY\", \"pizza\". Pass it whenever the user names one; then only matching "
-                        "places are returned (up to 30 km from the stop point).")},
+                        "places are returned (up to 30 km from the stop point). Only what to look for: "
+                        "a town (\"McDonald's in Munich\") goes in near, not here.")},
+                    "near": {"type": "string", "description": (
+                        "A town or place the user wants the stop at or near (\"near Leipzig\", \"in Munich\"), "
+                        "e.g. \"Leipzig\". Searches around it; the result says which day's route passes "
+                        "closest and how far off it is (far_from_route: tell the user, offer to change the "
+                        "route; it is not changed here).")},
                 },
                 "required": ["kind"],
             },
