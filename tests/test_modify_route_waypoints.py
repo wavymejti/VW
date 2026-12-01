@@ -8,6 +8,8 @@ Tests:
 - Waypoint strings without coordinates are auto-geocoded.
 """
 
+import os
+
 import pytest
 from tools.plan_route import plan_route, _normalize_waypoints
 from navigation.dispatcher import dispatch
@@ -15,6 +17,14 @@ from navigation.dispatcher import dispatch
 
 from tools.db import get_engine
 from sqlalchemy import text
+
+# Live integration tests: real Google Maps calls (billed) and trips saved in the real
+# database (a new trip per run for the first user in `users`). Run them on purpose only:
+#   VW_LIVE_TESTS=1 .venv/bin/python -m pytest tests/test_modify_route_waypoints.py
+pytestmark = pytest.mark.skipif(
+    os.getenv("VW_LIVE_TESTS") != "1",
+    reason="live test: real Google Maps + saves trips in the real DB (set VW_LIVE_TESTS=1)",
+)
 
 
 @pytest.fixture
