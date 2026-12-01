@@ -1897,6 +1897,10 @@ async function sendMessage(text) {
 
     showTyping(true);
     const chatPayload = { message: text, conversation_id: CHAT_CONVERSATION_ID };
+    // The trip on the map (the server checks it is the user's): keeps the chat on it
+    // even if the server lost its in-memory chat session (restart).
+    const shownTrip = state.currentTrip && state.currentTrip.trip;
+    if (shownTrip && shownTrip.id && shownTrip.user_id) chatPayload.active_trip_id = shownTrip.id;
     if (state.locationEnabled && state.userLocation) {
         chatPayload.user_location = state.userLocation;
     }
@@ -5616,6 +5620,8 @@ document.addEventListener('DOMContentLoaded', () => {
                                 if (window.displayTripOnMap) {
                                     displayTripOnMap(tripData.trip_data);
                                 }
+                                // The chat continues this trip's conversation
+                                restoreTripConversation(tripData.trip_data);
                             }
                         } catch (err) {
                             console.error('Failed to load trip details:', err);
@@ -6968,3 +6974,59 @@ function addDayNavButton(card, tripId, dayNumber) {
     if (changeBtn) card.insertBefore(wrap, changeBtn);
     else card.appendChild(wrap);
 }
+
+
+// ── A trip loaded from Trips comes back with its conversation ──
+// /api/chat/open_trip makes it this chat's trip and returns its stored messages; they
+// replace the chat panel (no speech, no typing animation, nothing is sent again).
+async function restoreTripConversation(tripData) {
+    const trip = tripData && tripData.trip;
+    if (!trip || !trip.id || !trip.user_id) return;
+    let data;
+    try {
+        const res = await fetch(`${API_BASE}/api/chat/open_trip`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ trip_id: trip.id, conversation_id: CHAT_CONVERSATION_ID }),
+        });
+        data = await res.json();
+        if (!res.ok || data.status !== 'success') throw new Error(data.message || `HTTP ${res.status}`);
+    } catch (err) {
+        console.error('[open_trip] could not restore the trip conversation:', err);
+        return;
+    }
+    // Another trip was opened meanwhile: don't overwrite its chat
+    const current = state.currentTrip && state.currentTrip.trip;
+    if (current && current.id !== trip.id) return;
+
+    ['chat-messages', 'map-chat-messages'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.querySelectorAll(':scope > .message').forEach(m => m.remove());
+    });
+    state.chatHistory = [];
+
+    const messages = Array.isArray(data.messages) ? data.messages : [];
+    messages.forEach(m => {
+        if (m.role !== 'user' && m.role !== 'assistant') return;
+        addMessage(m.role, m.content || '');
+        // Show when it was written, not now
+        const when = m.created_at ? new Date(m.created_at) : null;
+        if (when && !isNaN(when)) {
+            const timeStr = when.toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+            ['chat-messages', 'map-chat-messages'].forEach(id => {
+                const el = document.getElementById(id);
+                const last = el ? [...el.querySelectorAll(':scope > .message')].pop() : null;
+                const meta = last ? last.querySelector('.message-meta') : null;
+                if (meta) meta.textContent = timeStr;
+            });
+        }
+    });
+    if (messages.length === 0) {
+        // Assistant text is rendered as HTML (markdown) — the title must be escaped
+        const title = escapeCampText(data.title || trip.title || '').replace(/\$/g, '&#36;');
+        const fallback = `Trip loaded: ${title}. Ask me anything about it.`;
+        const line = window.t ? window.t('chat_trip_loaded', { title }) : fallback;
+        addMessage('assistant', line && line !== 'chat_trip_loaded' ? line : fallback);
+    }
+}
+window.restoreTripConversation = restoreTripConversation;
