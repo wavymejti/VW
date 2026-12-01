@@ -214,13 +214,14 @@ def send_message(session, user_message, trip_id=None, user_location=None):
         dict: Response with assistant text and any tool results.
     """
     started = time.monotonic()
+    _start_turn(session)
     effective_trip_id = trip_id or session.get("trip_id") or session.get("active_trip_id")
     user_id = _real_user_id(session)
 
     # Store user message in DB
     if user_id or _stored_trip(effective_trip_id):
-        _store_message(user_id, effective_trip_id, "user", user_message,
-                       **_conversation_kwargs(session))
+        session["_turn_user_message_id"] = _store_message(
+            user_id, effective_trip_id, "user", user_message, **_conversation_kwargs(session))
 
     # Append user message to history
     session["history"].append(
@@ -629,7 +630,14 @@ def _run_tool(session, tc, tool_calls):
             or tool_result.get("trip_id")
         )
         if new_trip_id:
+            previous_trip_id = session.get("trip_id") or session.get("active_trip_id")
             session["active_trip_id"] = new_trip_id
+            if new_trip_id != previous_trip_id and _trip_of_session_user(session, new_trip_id):
+                # A new trip in this turn (e.g. planned after another trip was loaded):
+                # this turn's messages belong to it, not to the trip the chat was on.
+                session["trip_id"] = new_trip_id
+                session["_turn_trip_id"] = new_trip_id
+                _move_turn_user_message(session, new_trip_id)
             # The messages of this chat written before the trip existed belong to it now.
             link_conversation_to_trip(session, new_trip_id)
 
@@ -730,7 +738,8 @@ def _process_response(session, response, trip_id):
         session["history"].append({"role": "assistant", "content": response_text})
 
         user_id = _real_user_id(session)
-        effective_trip_id = trip_id or session.get("trip_id") or session.get("active_trip_id")
+        effective_trip_id = (session.get("_turn_trip_id") or trip_id
+                             or session.get("trip_id") or session.get("active_trip_id"))
         if user_id or _stored_trip(effective_trip_id):
             _store_message(user_id, effective_trip_id, "assistant", response_text,
                            **_conversation_kwargs(session))
@@ -796,7 +805,8 @@ def _finish_after_tools(session, tool_calls, trip_id):
 
         # Store assistant response with tool calls
         user_id = _real_user_id(session)
-        effective_trip_id = trip_id or session.get("trip_id") or session.get("active_trip_id")
+        effective_trip_id = (session.get("_turn_trip_id") or trip_id
+                             or session.get("trip_id") or session.get("active_trip_id"))
         if user_id or _stored_trip(effective_trip_id):
             _store_message(
                 user_id, effective_trip_id, "assistant", final_text,
@@ -920,7 +930,7 @@ def _missing_conversation_column(error):
 
 def _store_message(arg1, arg2, arg3, arg4=None, tool_calls=None, conversation_id=None):
     """
-    Store a chat message in the database.
+    Store a chat message in the database; returns its id (None when not stored).
     Supports flexible signature:
       _store_message(user_id, trip_id, role, content, tool_calls=None, conversation_id=None)
       _store_message(trip_id, role, content, tool_calls=None, conversation_id=None)
@@ -935,7 +945,7 @@ def _store_message(arg1, arg2, arg3, arg4=None, tool_calls=None, conversation_id
         user_id, trip_id, role, content = None, arg1, arg2, arg3
 
     if not user_id and not trip_id:
-        return
+        return None
 
     params = {
         "id": str(uuid.uuid4()),
@@ -972,6 +982,7 @@ def _store_message(arg1, arg2, arg3, arg4=None, tool_calls=None, conversation_id
                     params,
                 )
             conn.commit()
+        return params["id"]
     except Exception as e:
         if with_conv and _missing_conversation_column(e):
             # Migration 010 not applied: keep storing messages, just without the chat id.
@@ -981,6 +992,56 @@ def _store_message(arg1, arg2, arg3, arg4=None, tool_calls=None, conversation_id
             return _store_message(user_id, trip_id, role, content, tool_calls=tool_calls)
         # Non-critical — log but don't fail
         print(f"  ⚠️  Failed to store message: {e}")
+        return None
+
+
+def _start_turn(session):
+    """Forget the previous turn's markers (new trip / stored user message)."""
+    session["_turn_trip_id"] = None
+    session["_turn_user_message_id"] = None
+
+
+def _trip_of_session_user(session, trip_id):
+    """
+    True if the trip may take this chat's messages: the logged-in user's saved trip, or
+    any trip for an anonymous chat (its trips aren't saved, so nothing is written).
+    """
+    user_id = _real_user_id(session)
+    if not user_id:
+        return True
+    try:
+        with get_engine().connect() as conn:
+            return conn.execute(
+                text("SELECT 1 FROM trips WHERE id = :trip_id AND user_id = :user_id"),
+                {"trip_id": str(trip_id), "user_id": str(user_id)},
+            ).first() is not None
+    except Exception:
+        return False
+
+
+def _move_turn_user_message(session, trip_id):
+    """
+    The user message of this turn (by its id, so it works without migration 010) goes
+    to the trip created in this turn — only if the trip is the user's.
+    """
+    message_id = session.get("_turn_user_message_id")
+    user_id = _real_user_id(session)
+    if not (message_id and user_id and trip_id):
+        return 0
+    try:
+        with get_engine().begin() as conn:
+            res = conn.execute(
+                text("""
+                    UPDATE chat_messages SET trip_id = :trip_id
+                    WHERE id = :message_id AND user_id = :user_id
+                      AND EXISTS (SELECT 1 FROM trips WHERE id = :trip_id AND user_id = :user_id)
+                """),
+                {"trip_id": str(trip_id), "message_id": str(message_id), "user_id": str(user_id)},
+            )
+            return res.rowcount or 0
+    except Exception as e:
+        print(f"  ⚠️  Failed to move the message to trip {trip_id}: {e}")
+        return 0
 
 
 def link_conversation_to_trip(session, trip_id):
@@ -1063,11 +1124,13 @@ def send_form(session, form, user_location=None):
         return {"status": "error", "text": str(e), "message": str(e), "tool_calls": []}
 
     # A new trip: the planner gets the logged-in user so it is saved.
+    _start_turn(session)
     session["active_trip_id"] = None
     user_id = _real_user_id(session)
     if user_id:
         args["user_id"] = user_id
-        _store_message(user_id, None, "user", summary, **_conversation_kwargs(session))
+        session["_turn_user_message_id"] = _store_message(
+            user_id, None, "user", summary, **_conversation_kwargs(session))
     session["history"].append({"role": "user", "content": summary})
 
     try:

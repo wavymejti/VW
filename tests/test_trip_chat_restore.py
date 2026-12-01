@@ -319,3 +319,95 @@ def test_reply_after_tools_is_stored_without_the_slot_state_block(monkeypatch):
     result = ch._finish_after_tools(s, [{"function_name": "plan_route", "arguments": {}, "result": {}}], None)
     assert result["text"] == "Planned!"
     assert stored[-1][3] == "Planned!"
+
+
+# ── A new trip planned after another trip was loaded (review 2) ──
+
+from openai.types.chat import ChatCompletionMessage, ChatCompletionMessageToolCall  # noqa: E402
+
+FORM = {"mode": "direct", "origin": "Poznań", "destination": "Rome", "days": 3}
+
+
+def _reply(text=None, plan=False):
+    calls = [ChatCompletionMessageToolCall(id="call_plan", type="function", function={
+        "name": "plan_route", "arguments": json.dumps({"origin": "Poznań", "destination": "Rome"})})] \
+        if plan else None
+    return SimpleNamespace(choices=[SimpleNamespace(message=ChatCompletionMessage(
+        role="assistant", content=text, tool_calls=calls))])
+
+
+@pytest.fixture(params=[True, False], ids=["migrated", "no-migration"])
+def turn_db(request, monkeypatch):
+    engine = make_db(with_conversation=request.param)
+    monkeypatch.setattr(ch, "get_engine", lambda: engine)
+    monkeypatch.setattr(ch, "_HAS_CONVERSATION_COLUMN", True)
+    for name in ("_build_system_injections",):
+        monkeypatch.setattr(ch, name, lambda *a, **k: [])
+    for name in ("extract_memories_from_message", "log_interaction", "log_chat_turn"):
+        monkeypatch.setattr(ch, name, lambda *a, **k: None)
+    monkeypatch.setattr(ch, "dispatch", lambda name, args: {
+        "status": "success", "trip": {"id": TRIP_B}, "daily_schedules": []})
+    add_trip(engine, TRIP_A, ALICE, "Poznań to Paris")
+    add_trip(engine, TRIP_B, ALICE, "Poznań to Rome")
+    return engine
+
+
+def session_on_loaded_trip_a(replies):
+    """A chat session as after /api/chat/open_trip(A) in page-2."""
+    s = ch.create_chat_session(user_id=ALICE, load_history=False)
+    s.update(conversation_id="page-2", trip_id=TRIP_A, active_trip_id=TRIP_A, slot_state=None)
+    queue = list(replies)
+    s["client"] = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(
+        create=lambda **k: queue.pop(0))))
+    return s
+
+
+def trip_rows(engine):
+    with engine.connect() as c:
+        return c.execute(text("SELECT content, trip_id FROM chat_messages ORDER BY rowid")).fetchall()
+
+
+def test_new_trip_planned_in_the_chat_after_loading_another(turn_db):
+    s = session_on_loaded_trip_a([_reply("Day 2 is Berlin."), _reply(plan=True), _reply("Rome trip planned."),
+                                  _reply("You're welcome.")])
+    assert ch.send_message(s, "What's on day 2?", trip_id=TRIP_A)["status"] == "success"
+    assert ch.send_message(s, "Plan a new trip to Rome", trip_id=TRIP_A)["status"] == "success"
+    assert s["trip_id"] == s["active_trip_id"] == TRIP_B
+    # next turn: the server passes the chat's active trip
+    ch.send_message(s, "thanks", trip_id=s["active_trip_id"])
+    assert trip_rows(turn_db) == [
+        ("What's on day 2?", TRIP_A), ("Day 2 is Berlin.", TRIP_A),
+        ("Plan a new trip to Rome", TRIP_B), ("Rome trip planned.", TRIP_B),
+        ("thanks", TRIP_B), ("You're welcome.", TRIP_B)]
+
+
+def test_new_trip_from_the_form_after_loading_another(turn_db):
+    s = session_on_loaded_trip_a([_reply("Day 2 is Berlin."), _reply("Rome trip planned.")])
+    ch.send_message(s, "What's on day 2?", trip_id=TRIP_A)
+    result = ch.send_form(s, FORM)
+    assert result["status"] == "success"
+    assert s["trip_id"] == s["active_trip_id"] == TRIP_B
+    rows_ = trip_rows(turn_db)
+    assert rows_[:2] == [("What's on day 2?", TRIP_A), ("Day 2 is Berlin.", TRIP_A)]
+    assert [t for _, t in rows_[2:]] == [TRIP_B, TRIP_B] and rows_[3][0] == "Rome trip planned."
+
+
+def test_changing_the_loaded_trip_keeps_it(turn_db, monkeypatch):
+    """modify_route of the loaded trip returns the same id: nothing moves."""
+    monkeypatch.setattr(ch, "dispatch", lambda name, args: {
+        "status": "success", "trip": {"id": TRIP_A}, "daily_schedules": []})
+    s = session_on_loaded_trip_a([_reply(plan=True), _reply("Updated.")])
+    ch.send_message(s, "Make it 4 days", trip_id=TRIP_A)
+    assert s["trip_id"] == s["active_trip_id"] == TRIP_A
+    assert trip_rows(turn_db) == [("Make it 4 days", TRIP_A), ("Updated.", TRIP_A)]
+
+
+def test_someone_elses_trip_id_from_a_tool_moves_nothing(turn_db, monkeypatch):
+    add_trip(turn_db, BOBS_TRIP, BOB)
+    monkeypatch.setattr(ch, "dispatch", lambda name, args: {
+        "status": "success", "trip": {"id": BOBS_TRIP}, "daily_schedules": []})
+    s = session_on_loaded_trip_a([_reply(plan=True), _reply("Planned.")])
+    ch.send_message(s, "Plan something", trip_id=TRIP_A)
+    # Nothing of Alice's chat lands in Bob's trip
+    assert trip_rows(turn_db) == [("Plan something", TRIP_A), ("Planned.", TRIP_A)]
+    assert s["trip_id"] == TRIP_A
