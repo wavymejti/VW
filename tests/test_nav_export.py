@@ -88,7 +88,8 @@ def test_points_without_coordinates_and_duplicates_are_skipped():
     pts = nx.day_nav_points(day, max_stops=9)
     assert pts["origin"]["order"] == 0
     assert [s["label"] for s in pts["stops"]] == ["Real"]
-    assert pts["destination"]["label"] == "Camp"
+    # One point at the campsite, and it's the last one of the list
+    assert pts["destination"]["label"] == "Camp again"
 
 
 def test_duplicate_via_is_replaced_by_the_meaningful_point():
@@ -97,11 +98,70 @@ def test_duplicate_via_is_replaced_by_the_meaningful_point():
     assert [s["label"] for s in nx.day_nav_points(day)["stops"]] == ["Castle"]
 
 
-def test_waypoints_sorted_by_order():
-    day = {"waypoints": [wp(2, "end", 52.0, 11.0, "End"), wp(0, "start", 52.0, 10.0, "Start"),
-                         wp(1, "attraction", 52.0, 10.5, "Mid")]}
+def test_list_position_not_order_decides_origin_and_destination():
+    # "order" is stale / missing after edits; the list position is what the app maintains
+    day = {"waypoints": [wp(5, "start", 52.0, 10.0, "Start"), wp(1, "attraction", 52.0, 10.5, "Mid"),
+                         {**wp(0, "camping", 52.0, 11.0, "Camp"), "order": None}]}
     pts = nx.day_nav_points(day)
-    assert (pts["origin"]["label"], pts["stops"][0]["label"], pts["destination"]["label"]) == ("Start", "Mid", "End")
+    assert (pts["origin"]["label"], pts["stops"][0]["label"], pts["destination"]["label"]) == ("Start", "Mid", "Camp")
+
+
+# ── Driving order regressions (review of feature/day-navigation-export) ──
+
+STRAIGHT = [(52.0, 16.0 + i * 0.05) for i in range(101)]  # lng 16.0 → 21.0
+
+
+def lngs_in_url(url):
+    q = query(url)
+    pts = [q["origin"], *(q["waypoints"].split("|") if "waypoints" in q else []), q["destination"]]
+    return [round(float(p.split(",")[1]), 2) for p in pts]
+
+
+def gpx_lngs(xml, path):
+    return [round(float(e.get("lon")), 2) for e in ET.fromstring(xml).findall(path, NS)]
+
+
+def test_route_stop_added_mid_route_is_not_the_destination():
+    from navigation.route_stop_add import insert_in_order, stop_waypoint
+    poly = encode_polyline(STRAIGHT)
+    wps = [{"order": 1, "type": "start", "label": "Poznań", "lat": 52.0, "lng": 16.0},
+           {"order": 2, "type": "camping", "label": "Camp", "lat": 52.0, "lng": 21.0}]
+    fuel = stop_waypoint({"name": "Orlen", "lat": 52.01, "lng": 18.0, "place_id": "orlen1"}, "fuel")
+    assert "order" not in fuel
+    day = {"day_number": 1, "waypoints": insert_in_order(wps, fuel, poly), "route_polyline": poly}
+
+    assert lngs_in_url(nx.google_maps_url(day)) == [16.0, 18.0, 21.0]
+    pts = nx.day_nav_points(day)
+    assert pts["destination"]["label"] == "Camp" and pts["stops"][0]["label"] == "Orlen"
+    assert gpx_lngs(nx.day_gpx({}, day), "g:wpt") == [16.0, 18.0, 21.0]
+    # Without a polyline the list order is used
+    day["route_polyline"] = None
+    assert lngs_in_url(nx.google_maps_url(day)) == [16.0, 18.0, 21.0]
+    assert gpx_lngs(nx.day_gpx({}, day), "g:rte/g:rtept") == [16.0, 18.0, 21.0]
+
+
+def test_plan_route_layout_attractions_before_via_follows_the_route():
+    # plan_route stores start, attractions, via, camping — but the route drives via first
+    poly = encode_polyline(STRAIGHT)
+    wps = [wp(1, "start", 52.0, 16.0, "Start"), wp(2, "attraction", 52.02, 20.5, "Castle")]
+    wps += [wp(3 + i, "via", 52.0, lng) for i, lng in enumerate((16.5, 17.5, 18.5, 19.5))]
+    wps.append(wp(7, "camping", 52.0, 21.0, "Camp"))
+    day = {"day_number": 1, "waypoints": wps, "route_polyline": poly}
+
+    expected = [16.0, 16.5, 17.5, 18.5, 19.5, 20.5, 21.0]
+    assert lngs_in_url(nx.google_maps_url(day)) == expected
+    # Thinned to 2 stops: the attraction stays, one via, still in driving order
+    lngs = lngs_in_url(nx.google_maps_url(day, max_waypoints=2))
+    assert lngs == sorted(lngs) and 20.5 in lngs and len(lngs) == 4
+    assert gpx_lngs(nx.day_gpx({}, day), "g:wpt") == [16.0, 20.5, 21.0]
+
+
+def test_points_at_the_same_route_position_keep_list_order():
+    poly = encode_polyline(STRAIGHT)
+    day = {"waypoints": [wp(0, "start", 52.0, 16.0), wp(1, "attraction", 52.1, 18.0, "North"),
+                         wp(2, "attraction", 51.9, 18.0, "South"), wp(3, "end", 52.0, 21.0)],
+           "route_polyline": poly}
+    assert [s["label"] for s in nx.day_nav_points(day)["stops"]] == ["North", "South"]
 
 
 def test_single_point_day_has_destination_only():

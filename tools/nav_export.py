@@ -63,21 +63,56 @@ def is_stay_day(day):
     return bool(wps) and all(w.get("type") == "stay" for w in wps)
 
 
+def _line(day):
+    """The day's decoded route_polyline as [(lat, lng)] ([] when missing / broken)."""
+    poly = day.get("route_polyline")
+    if not poly:
+        return []
+    try:
+        return [(p["lat"], p["lng"]) for p in decode_polyline(poly)]
+    except Exception:  # a broken polyline: fall back to the list order
+        return []
+
+
+def _position_on_line(line, c):
+    """Index of the route vertex nearest to c (same idea as route_stop_add.insert_in_order)."""
+    cos_lat = math.cos(math.radians(c[0]))
+    return min(range(len(line)),
+               key=lambda i: (line[i][0] - c[0]) ** 2 + ((line[i][1] - c[1]) * cos_lat) ** 2)
+
+
 def _clean_points(day):
-    """Day waypoints in order, without points lacking coordinates or repeating the previous one."""
-    wps = sorted(day.get("waypoints") or [],
-                 key=lambda w: (w.get("order") is None, w.get("order") or 0))
+    """
+    Day waypoints in driving order, without points lacking coordinates or repeating the
+    previous one.
+
+    The position in the list is the source of truth for origin (first) and destination
+    (last) — the rest of the app (insert_in_order, add_attraction, campsite change)
+    edits the list by position, and "order" can be missing (stops from add_route_stop)
+    or not match the route (plan_route stores attractions before via points, but
+    Directions drives via first). The points between are put in the order the route
+    passes them: nearest vertex of the decoded route_polyline, ties keep the list order.
+    Without a polyline the list order is kept.
+    """
+    pts = [{**w, "_c": c} for w in (day.get("waypoints") or []) for c in [_coords(w)] if c]
+    if len(pts) > 2:
+        line = _line(day)
+        if line:
+            inner = sorted(enumerate(pts[1:-1]),
+                           key=lambda ip: (_position_on_line(line, ip[1]["_c"]), ip[0]))
+            pts = [pts[0], *(p for _, p in inner), pts[-1]]
+
     kept = []
-    for wp in wps:
-        c = _coords(wp)
-        if c is None:
+    last = len(pts) - 1
+    for i, p in enumerate(pts):
+        if kept and _distance_m(kept[-1]["_c"], p["_c"]) < DUPLICATE_RADIUS_M:
+            # Same place twice in a row: the destination always stays (it's the last point
+            # of the day), and a meaningful point wins over a via.
+            if (i == last and len(kept) > 1) or (
+                    kept[-1].get("type") == "via" and p.get("type") != "via" and len(kept) > 1):
+                kept[-1] = p
             continue
-        if kept and _distance_m(kept[-1]["_c"], c) < DUPLICATE_RADIUS_M:
-            # Same place twice in a row: keep the more meaningful one (e.g. camping over via).
-            if kept[-1].get("type") == "via" and wp.get("type") != "via":
-                kept[-1] = {**wp, "_c": c}
-            continue
-        kept.append({**wp, "_c": c})
+        kept.append(p)
     return kept
 
 
@@ -219,13 +254,7 @@ def _add_wpts(root, day, prev=None):
 
 def _track_points(day):
     """Full route geometry from the encoded polyline ([] when missing / broken)."""
-    poly = day.get("route_polyline")
-    if not poly:
-        return []
-    try:
-        return [(p["lat"], p["lng"]) for p in decode_polyline(poly)]
-    except Exception:  # a broken polyline falls back to the waypoints
-        return []
+    return _line(day)
 
 
 def _add_trkseg(trk, coords):
