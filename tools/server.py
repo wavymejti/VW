@@ -472,6 +472,90 @@ def api_get_trip(trip_id):
     return jsonify({"status": "success", "trip_data": trip_data})
 
 
+# ── Send a day to navigation (Google Maps link / GPX) ─────────
+from tools.nav_export import (  # noqa: E402
+    NavExportError, day_gpx, day_nav_points, find_day, google_maps_url,
+    load_trip_for_nav, trip_gpx, MAPS_MAX_WAYPOINTS,
+)
+
+
+def _nav_owned_trip(trip_id):
+    """(trip, None) for the logged-in user's own trip, else (None, error response)."""
+    user_id = session.get("user_id")
+    if not user_id:
+        return None, (jsonify({"status": "error", "message": "Not authenticated"}), 401)
+    trip = load_trip_for_nav(trip_id)
+    # Someone else's trip looks the same as a missing one.
+    if not trip or str(trip.get("user_id")) != str(user_id):
+        return None, (jsonify({"status": "error", "message": "Trip not found"}), 404)
+    return trip, None
+
+
+def _nav_owned_day(trip_id, day_number):
+    trip, err = _nav_owned_trip(trip_id)
+    if err:
+        return None, None, err
+    day = find_day(trip, day_number)
+    if not day:
+        return None, None, (jsonify({"status": "error", "message": "Day not found"}), 404)
+    return trip, day, None
+
+
+def _gpx_response(xml, filename):
+    resp = Response(xml, mimetype="application/gpx+xml")
+    resp.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return resp
+
+
+@app.route("/api/trip/<trip_id>/day/<int:day_number>/nav", methods=["GET"])
+def api_day_nav(trip_id, day_number):
+    """Google Maps directions link for one day (+ how many waypoints made it into the link)."""
+    trip, day, err = _nav_owned_day(trip_id, day_number)
+    if err:
+        return err
+    try:
+        max_wp = max(0, min(int(request.args.get("max_waypoints", MAPS_MAX_WAYPOINTS)), MAPS_MAX_WAYPOINTS))
+    except ValueError:
+        max_wp = MAPS_MAX_WAYPOINTS
+    try:
+        url = google_maps_url(day, max_waypoints=max_wp)
+        pts = day_nav_points(day, max_stops=max_wp)
+    except NavExportError as e:
+        return jsonify({"status": "error", "message": str(e)}), 400
+    return jsonify({
+        "status": "success",
+        "google_maps_url": url,
+        "waypoints_used": len(pts["stops"]),
+        "waypoints_dropped": len(pts["dropped"]),
+    })
+
+
+@app.route("/api/trip/<trip_id>/day/<int:day_number>/gpx", methods=["GET"])
+def api_day_gpx(trip_id, day_number):
+    """GPX file (waypoints + full route track) for one day."""
+    trip, day, err = _nav_owned_day(trip_id, day_number)
+    if err:
+        return err
+    try:
+        xml = day_gpx(trip, day)
+    except NavExportError as e:
+        return jsonify({"status": "error", "message": str(e)}), 400
+    return _gpx_response(xml, f"vw-trip-day-{day_number}.gpx")
+
+
+@app.route("/api/trip/<trip_id>/gpx", methods=["GET"])
+def api_trip_gpx(trip_id):
+    """GPX file for the whole trip (a track segment per driving day)."""
+    trip, err = _nav_owned_trip(trip_id)
+    if err:
+        return err
+    try:
+        xml = trip_gpx(trip)
+    except NavExportError as e:
+        return jsonify({"status": "error", "message": str(e)}), 400
+    return _gpx_response(xml, "vw-trip.gpx")
+
+
 _MAX_CHAT_SESSIONS = 200
 
 
