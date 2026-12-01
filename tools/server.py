@@ -1044,10 +1044,10 @@ def api_extend_route():
 @app.route("/api/route_stops", methods=["POST"])
 def api_route_stops():
     """
-    Where and when to stop for fuel / EV charging / lunch along the current trip.
+    Where and when to stop for fuel / EV charging / food along the current trip.
 
     Body: {"trip_id", "kind": "fuel" | "ev_charging" | "restaurant", "vehicle", "departure",
-           "day_number" (optional), "query" / "near" (optional), "conversation_id"}. Places come from Google Places
+           "day_number" (optional), "query" / "near" / "at" (optional), "conversation_id"}. Places come from Google Places
     (basic fields only). Unsaved trips use the route planned in this chat.
     """
     from tools.route_stops import plan_route_stops, schedules_from_rows
@@ -1067,7 +1067,7 @@ def api_route_stops():
     vehicle = data.get("vehicle") or remembered_vehicle(session.get("user_id")) or "diesel"
     result = plan_route_stops(schedules, data.get("kind"), vehicle,
                               data.get("departure") or "09:00", data.get("day_number"),
-                              query=data.get("query"), near=data.get("near"))
+                              query=data.get("query"), near=data.get("near"), at=data.get("at"))
     result["saved_trip"] = bool(trip)
     from tools import mapillary_client
     result["photos"] = mapillary_client.available()
@@ -1116,7 +1116,7 @@ def api_place_photo():
 
 @app.route("/api/add_route_stop", methods=["POST"])
 def api_add_route_stop():
-    """Put a fuel / charging / lunch place on its day: {"trip_id", "day_number", "kind", "place", "eta"}."""
+    """Put a fuel / charging / food place on its day: {"trip_id", "day_number", "kind", "place", "eta"}."""
     from navigation.route_stop_add import add_route_stop
 
     data = request.get_json() or {}
@@ -1240,7 +1240,7 @@ def api_add_attraction():
 def _route_fingerprint(trip_id):
     """
     Short hash of the trip's shape: each day's end point (~1 km) and length (10 km steps).
-    New days, a moved night or a redrawn stretch change it; a fuel or lunch stop added to a
+    New days, a moved night or a redrawn stretch change it; a fuel or food stop added to a
     day doesn't, so it doesn't trigger new (paid) attraction searches.
     """
     import hashlib

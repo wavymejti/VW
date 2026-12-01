@@ -4725,7 +4725,7 @@ button:active, .nav-item:active, .quick-action:active, .suggestion-tile:active {
 }
 .draw-mode-btn.active { background: var(--vw-primary); border-color: var(--vw-primary); color: var(--vw-text-light); }
 
-/* ── Fuel / charging / lunch stops panel ─────────────────────── */
+/* ── Fuel / charging / food stops panel ─────────────────────── */
 .stops-panel {
     position: absolute;
     top: 24px;

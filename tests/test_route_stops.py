@@ -1,5 +1,5 @@
 """
-Fuel, EV charging and lunch stops along the route (Nov 2026).
+Fuel, EV charging and food stops along the route (Nov 2026; food at any time Dec 2026).
 
 Places come from Google Places (basic fields only); here it is mocked.
 """
@@ -51,18 +51,22 @@ def test_ev_charging_every_morning_full_then_to_80_percent():
     assert all(abs(x["km"] - 304) < 1 for x in t)
 
 
-def test_lunch_where_the_clock_says_quarter_to_one():
-    t = rs.find_targets(_trip(), "restaurant", departure="09:00")
+def test_food_at_the_time_asked_for():
+    """Food is not tied to a lunchtime (Dec 2026); `at` puts it where the clock shows that time."""
+    t = rs.find_targets(_trip(), "restaurant", departure="09:00", at=(12, 45))
     assert [x["day_number"] for x in t] == [1, 2]
     assert t[0]["eta"] == "12:45"
     assert t[0]["after_driving"] == "3 h 30 min"        # 3 h 30 min driving + one 15 min break
+    t = rs.find_targets(_trip(), "restaurant", departure="09:00")
+    assert [(x["day_number"], x["reason"]) for x in t] == [(1, "food stop on the way"), (2, "food stop on the way")]
 
 
-def test_no_lunch_on_a_short_morning_day():
+def test_food_on_a_short_morning_day_too(monkeypatch):
+    monkeypatch.setattr(google_stops, "find_places", lambda *a, **k: [])
     short = [{"day_number": 1, "driving_hours": 2.0, "route_polyline": _line_km((50.0, 5.0), 150),
               "waypoints": [{"type": "start"}, {"type": "camping"}]}]
     res = rs.plan_route_stops(short, "restaurant")
-    assert res["targets"] == [] and "before lunchtime" in res["message"]
+    assert len(res["targets"]) == 1 and "message" not in res
 
 
 def test_candidates_nearest_to_the_route_first(monkeypatch):
@@ -79,7 +83,7 @@ def test_candidates_nearest_to_the_route_first(monkeypatch):
     monkeypatch.setattr(google_stops, "find_places", fake_find)
     res = rs.plan_route_stops(_trip(), "restaurant", day_number=1)
     assert res["status"] == "success"
-    assert calls == [("restaurant", 1, 5000)]                     # one query for all targets
+    assert calls == [("restaurant", 3, 5000)]                     # 3 points along the day, found at 5 km
     names = [c["name"] for c in res["targets"][0]["candidates"]]
     assert names == ["Roadside Grill", "Far Diner"]
     assert res["targets"][0]["candidates"][0]["off_route_km"] <= 1.0
@@ -162,10 +166,11 @@ def test_google_places_basic_fields_only_and_closed_dropped(monkeypatch):
     assert sent["body"]["includedTypes"] == ["gas_station"] and sent["body"]["rankPreference"] == "DISTANCE"
 
 
-def test_no_lunch_when_the_day_ends_right_at_lunchtime():
+def test_food_asked_for_after_the_day_ends_is_at_the_destination():
     day = [{"day_number": 1, "driving_hours": 3.5, "route_polyline": _line_km((50.0, 5.0), 280),
             "waypoints": [{"type": "start"}, {"type": "camping"}]}]
-    assert rs.find_targets(day, "restaurant", departure="09:00") == []
+    [t] = rs.find_targets(day, "restaurant", departure="09:00", at=(13, 0))
+    assert t["reason"] == "at the day's end (you arrive before 13:00)" and abs(t["km"] - 280) < 2
 
 
 def test_restaurant_main_types_are_kept():
@@ -210,7 +215,7 @@ def test_named_place_is_searched_by_text_up_to_30_km(monkeypatch):
         return [{"place_id": "mc", "name": "McDonald's", "kind": kind, "lat": p["lat"] + 0.15, "lng": p["lng"]}]
 
     monkeypatch.setattr(google_stops, "find_places", fake_find)
-    res = rs.plan_route_stops(_trip(), "restaurant", day_number=2, query="McDonald's")
+    res = rs.plan_route_stops(_trip(), "restaurant", day_number=2, query="McDonald's", at="12:45")
     assert calls == [(5000, "McDonald's"), (15000, "McDonald's"), (30000, "McDonald's")]
     assert res["query"] == "McDonald's"
     assert res["targets"][0]["candidates"][0]["name"] == "McDonald's"

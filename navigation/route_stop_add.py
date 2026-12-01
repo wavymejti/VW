@@ -1,5 +1,5 @@
 """
-Putting a fuel / charging / lunch stop on a day of a saved trip (Nov 2026).
+Putting a fuel / charging / food stop on a day of a saved trip (Nov 2026).
 
 The place (from tools/route_stops.py, Google Places) becomes a waypoint of the day at its
 position along the route, with an emoji and the planned time; only that day is recalculated.

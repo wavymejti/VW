@@ -5,7 +5,7 @@ Not run by pytest. Each run costs about 10 Nearby Search Pro calls (free up to 5
     .venv/bin/python tests/manual_stops_smoke.py
 
 Synthetic 2-day trip Poznań -> Hannover -> Köln along the A2/A1 corridor.
-Prints fuel / EV / lunch stops with candidates.
+Prints fuel / EV / food stops with candidates.
 """
 import os, sys, time, json
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))

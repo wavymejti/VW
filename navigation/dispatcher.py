@@ -241,7 +241,7 @@ def has_concrete_change(arguments):
 
 
 def _handle_find_route_stops(arguments):
-    """Chat tool: where and when to stop for fuel / charging / lunch (Google Places, basic fields)."""
+    """Chat tool: where and when to stop for fuel / charging / food (Google Places, basic fields)."""
     from tools.trip_store import get_trip_data
     from tools.route_stops import plan_route_stops
 
@@ -251,7 +251,8 @@ def _handle_find_route_stops(arguments):
         return {"status": "error", "code": "not_saved", "message": "No planned route to search along."}
     result = plan_route_stops(schedules, arguments.get("kind"), arguments.get("vehicle") or "diesel",
                               arguments.get("departure") or "09:00", arguments.get("day_number"),
-                              query=arguments.get("query"), near=arguments.get("near"))
+                              query=arguments.get("query"), near=arguments.get("near"),
+                              at=arguments.get("at"))
     if result.get("status") == "success":
         result["saved_trip"] = bool(data)
     return result
@@ -1700,13 +1701,15 @@ OPENAI_TOOL_DEFINITIONS = [
             "name": "find_route_stops",
             "description": (
                 "Where and when to stop along the planned route for fuel (kind 'fuel'), EV charging "
-                "('ev_charging') or lunch ('restaurant'). Times assume departure at 09:00 and the "
+                "('ev_charging') or food ('restaurant': whenever the user wants to eat, any time of "
+                "day; by default places along the whole day, with at = the time they name). Times assume "
+                "departure at 09:00 and the "
                 "vehicle's range. Leave vehicle out to use the van the user is remembered to travel in "
                 "(diesel T6.1 if unknown); set it only when the user names another one. Returns per day the planned time, the reason "
                 "and up to 3 places (Google Places) nearest to the route. Tell the user the time and "
                 "the best option per stop; add one only when the user wants it (add_route_stop). "
-                "With query it always searches, also on days that end before lunchtime or need no fuel "
-                "(then along the whole day): do not ask whether to look anyway, just call it with query. "
+                "Food is always searched; fuel / charging with query too, also on days that need no stop "
+                "(then along the whole day): do not ask whether to look anyway, just call it. "
                 "Never repeat a call with the same arguments after its result (it gives the same answer); "
                 "if nothing was found, offer another day or near=<a town on the route>, or say so plainly. "
                 "A place with its own eta: use that eta for add_route_stop. A stay day (day_number) is "
@@ -1726,6 +1729,9 @@ OPENAI_TOOL_DEFINITIONS = [
                         "\"IONITY\", \"pizza\". Pass it whenever the user names one; then only matching "
                         "places are returned (up to 30 km from the stop point). Only what to look for: "
                         "a town (\"McDonald's in Munich\") goes in near, not here.")},
+                    "at": {"type": "string", "description": (
+                        "Food only: the time the user wants to eat, HH:MM (\"something to eat around 3 pm\" "
+                        "-> \"15:00\"). Leave out when they name no time.")},
                     "near": {"type": "string", "description": (
                         "A town or place the user wants the stop at or near (\"near Leipzig\", \"in Munich\"), "
                         "e.g. \"Leipzig\". Searches around it; the result says which day's route passes "
@@ -1741,7 +1747,7 @@ OPENAI_TOOL_DEFINITIONS = [
         "function": {
             "name": "add_route_stop",
             "description": (
-                "Add a fuel / charging / lunch place from find_route_stops results to its day "
+                "Add a fuel / charging / food place from find_route_stops results to its day "
                 "(exact name, lat, lng from the results; eta = the planned time). Saved trips only."
             ),
             "parameters": {

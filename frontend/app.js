@@ -1145,7 +1145,7 @@ async function loadAttractionsOnMap(tripId, preferences = null) {
         });
 
         // Ensure every place saved on the trip is present in allAttrs: attractions and the
-        // 'waypoint' items (places on the route, fuel / charging / lunch stops), which were
+        // 'waypoint' items (places on the route, fuel / charging / food stops), which were
         // dropped here and vanished from the map a moment after it was drawn.
         if (state.currentTrip && state.currentTrip.daily_schedules) {
             state.currentTrip.daily_schedules.forEach(day => {
@@ -3432,8 +3432,8 @@ function initDrawRoute() {
         b.addEventListener('click', () => setDrawMode(b.dataset.mode)));
 }
 
-// ── Fuel / EV charging / lunch stops along the route ──────────────────
-// /api/route_stops works out when to stop (departure time, vehicle range, lunchtime) and
+// ── Fuel / EV charging / food stops along the route ──────────────────
+// /api/route_stops works out when to stop (departure time, vehicle range; food along the whole day) and
 // lists places nearest to the route from Google Places (basic fields only).
 // "Add" puts one on its day via /api/add_route_stop (saved trips).
 const stopsState = { kind: 'fuel', markers: [], result: null };
@@ -3527,6 +3527,7 @@ async function _loadStopPhotos(container) {
 
 function _stopExtras(p) {
     const bits = [];
+    if (p.eta) bits.push(`~${p.eta}`);   // searched along the day: this place's own time
     if (p.kind === 'restaurant' && p.fast_food) bits.push('fast food');
     if (p.address) bits.push(p.address);
     bits.push(p.off_route_km <= 0.3 ? 'on the route' : `${p.off_route_km} km off the route`);
@@ -3553,7 +3554,8 @@ function renderStops(result) {
                          ${result.photos ? '<div class="stops-photo-credit"></div>' : ''}</div>
                     ${result.saved_trip ? `<button type="button" class="stops-add" data-t="${ti}" data-p="${pi}">Add</button>` : ''}
                 </div>`).join('') : '<div class="stops-empty">Nothing found near this point.</div>'}
-        </div>`).join('') + (result.saved_trip ? '' :
+        </div>`).join('') + (result.note ? `<div class="stops-empty">${escapeCampText(result.note)}</div>` : '')
+        + (result.saved_trip ? '' :
         '<div class="stops-empty">Log in to add stops to the route; until then ask Sniffer in the chat.</div>');
 
     _loadStopPhotos(box);
@@ -3567,7 +3569,7 @@ function renderStops(result) {
         targets.forEach(t => (t.candidates || []).forEach(p => {
             stopsState.markers.push(new google.maps.Marker({
                 map: state.map, position: { lat: p.lat, lng: p.lng },
-                title: `${p.name} · day ${t.day_number} ~${t.eta}`,
+                title: `${p.name} · day ${t.day_number} ~${p.eta || t.eta}`,
                 label: { text: STOP_EMOJI[p.kind] || '•', fontSize: '16px' },
             }));
         }));
@@ -3609,7 +3611,7 @@ async function addRouteStop(target, place, btn) {
     const res = await apiCall('add_route_stop', {
         trip_id: state.currentTrip.trip.id, day_number: target.day_number, kind: place.kind,
         place: { name: place.name, lat: place.lat, lng: place.lng, place_id: place.place_id },
-        eta: target.eta, conversation_id: CHAT_CONVERSATION_ID,
+        eta: place.eta || target.eta, conversation_id: CHAT_CONVERSATION_ID,
     });
     if (res.status !== 'success' || !res.trip_data) {
         btn.disabled = false;
@@ -3702,7 +3704,7 @@ async function loadDayStops(kind) {
     if (!targets.length) {
         const none = { fuel: `No fuel stop needed on day ${day}.`,
                        ev_charging: `No charging stop needed on day ${day}.`,
-                       restaurant: `Day ${day} ends before lunchtime.` }[kind];
+                       restaurant: `Nothing to search on day ${day}.` }[kind];
         list.innerHTML = `<div class="stops-empty">${escapeCampText(none)}</div>`;
         return;
     }
@@ -3734,7 +3736,7 @@ async function loadDayStops(kind) {
         const res = await apiCall('add_route_stop', {
             trip_id: dayStopsState.tripId, day_number: t.day_number, kind: place.kind,
             place: { name: place.name, lat: place.lat, lng: place.lng, place_id: place.place_id },
-            eta: t.eta, conversation_id: CHAT_CONVERSATION_ID,
+            eta: place.eta || t.eta, conversation_id: CHAT_CONVERSATION_ID,
         });
         if (res.status !== 'success' || !res.trip_data) {
             btn.disabled = false;

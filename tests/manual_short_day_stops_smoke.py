@@ -1,11 +1,12 @@
 """
-Manual smoke test: a named stop on a short day and near a town, against the REAL Google APIs.
-Not run by pytest. Costs about 3-6 Text Search Pro calls + 1 Geocoding call.
+Manual smoke test: food stops (any time of day), a named one and one near a town, against the
+REAL Google APIs. Not run by pytest. Costs about 3 Nearby + 3-6 Text Search Pro calls per case
+and 1 Geocoding call.
 
-    .venv/bin/python tests/manual_short_day_stops_smoke.py
+    .venv/bin/python tests/manual_short_day_stops_smoke.py [no-query|query|at|near ...]
 
-Day 2 of a real 3.2 h trip day (tests/fixtures/short_days_route_stops.json, cf708af5):
-it ends before lunchtime, so without the fix "McDonald's" was not searched at all.
+Day 2 of a real 3.2 h trip day (tests/fixtures/short_days_route_stops.json, cf708af5): it ends
+before 12:30, so until Dec 2026 it got no lunch stop and "McDonald's" was not searched at all.
 """
 import json
 import os
@@ -32,8 +33,13 @@ def counting(kind, points, radius_m=5000, query=None):
 
 google_stops.find_places = counting
 
-for label, kw in [("McDonald's, day 2", {"day_number": 2, "query": "McDonald's"}),
-                  ("McDonald's near Leipzig", {"query": "McDonald's", "near": "Leipzig"})]:
+CASES = {
+    "no-query": ("food, day 2, no name", {"day_number": 2}),
+    "query": ("McDonald's, day 2", {"day_number": 2, "query": "McDonald's"}),
+    "at": ("food at 11:00, day 2", {"day_number": 2, "at": "11:00"}),
+    "near": ("McDonald's near Leipzig", {"query": "McDonald's", "near": "Leipzig"}),
+}
+for label, kw in [CASES[k] for k in (sys.argv[1:] or ["query", "near"])]:
     google_stops._cache.clear()
     n_calls, t0 = 0, time.time()
     res = rs.plan_route_stops(DAYS, "restaurant", "diesel", "09:00", **kw)

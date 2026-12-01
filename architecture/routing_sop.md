@@ -84,13 +84,19 @@ the end is put on it first; then `plan_route` plans the new part from there (sta
 after the last day, the line's points as `via_points`, optional days at the new destination)
 and its days are appended. The trip's destination, end date and title follow the new end.
 
-## Fuel, EV charging and lunch stops (`/api/route_stops`, `find_route_stops`)
+## Fuel, EV charging and food stops (`/api/route_stops`, `find_route_stops`)
 
 `tools/route_stops.py` gives every driving day a clock (departure, default 09:00; driving at
 the day's average speed; a 15 min break every 2 h) and picks target points: fuel when ~75%
 of the tank range is used (the tank carries over days; T6.1 diesel 800 km, eHybrid 750 km),
 charging when the battery reaches 20% (full each morning, fast charge to 80%; ID. Buzz
-380 km), lunch where the clock reaches 12:45. Places come from Google Places API (New),
+380 km). Food is not tied to a lunchtime (Dec 2026): every driving day is searched along its
+length (from 1/4, 1/2 and 3/4 of the day; only the middle when several days are asked at once,
+at most 6 days per call), and each place gets its own time; `at` ("15:30") picks the point where
+the clock shows that time, or the day's end if the day is over by then. A stay day is searched
+around the campsite (places told, not added); `near` ("Leipzig") searches around that town and
+the route's closest point to it, with its distance from the route (> 30 km: `far_from_route`,
+the route is not changed). Places come from Google Places API (New),
 Nearby Search with basic "Pro" fields only (`tools/google_stops.py`, one call per stop point,
 cached 24 h; no hours, ratings, EV/fuel options, which are billed as Enterprise/Atmosphere). A chosen
 stop can be asked for by name, brand or cuisine (`query`, e.g. "McDonald's", "Shell"): then

@@ -334,8 +334,8 @@
                     <span class="btn-label" data-i18n="map_btn_attractions">Atrakcje</span>
                     <span class="attractions-badge" id="attractions-count-badge" style="display:none;">0</span>
                 </button>
-                <!-- Fuel / EV charging / lunch stops along the route (Google Places basic fields; app.js: initRouteStops) -->
-                <button class="map-control-btn" id="btn-route-stops" aria-label="Stops on the way" title="Fuel, charging and lunch stops" hidden>
+                <!-- Fuel / EV charging / food stops along the route (Google Places basic fields; app.js: initRouteStops) -->
+                <button class="map-control-btn" id="btn-route-stops" aria-label="Stops on the way" title="Fuel, charging and food stops" hidden>
                     <span style="font-size: 1.1rem; line-height: 1;">⛽</span>
                     <span class="btn-label">Stops</span>
                 </button>
@@ -365,14 +365,14 @@
                 <div class="legend-item"><span class="legend-dot" style="background:#C62828"></span> <span data-i18n="legend_photo">Zdjęcie</span></div>
             </div>
 
-            <!-- Fuel / charging / lunch stops panel -->
+            <!-- Fuel / charging / food stops panel -->
             <div class="stops-panel" id="stops-panel" hidden>
                 <button type="button" class="draw-route-close" id="btn-stops-close" aria-label="Close">×</button>
                 <div class="stops-title">Stops on the way</div>
                 <div class="draw-mode" id="stops-kinds" role="radiogroup" aria-label="Stop type">
                     <button type="button" class="draw-mode-btn" data-kind="fuel" role="radio">⛽ Fuel</button>
                     <button type="button" class="draw-mode-btn" data-kind="ev_charging" role="radio">🔌 Charging</button>
-                    <button type="button" class="draw-mode-btn" data-kind="restaurant" role="radio">🍽️ Lunch</button>
+                    <button type="button" class="draw-mode-btn" data-kind="restaurant" role="radio" data-i18n="stops_kind_food">🍽️ Food</button>
                 </div>
                 <div class="tf-row">
                     <label class="tf-field tf-field-small"><span>Vehicle</span>
@@ -916,13 +916,13 @@
                 <!-- Cards rendered dynamically -->
             </div>
 
-            <!-- Fuel / charging / lunch stops of this day (app.js: renderDayStopsForModal) -->
+            <!-- Fuel / charging / food stops of this day (app.js: renderDayStopsForModal) -->
             <div class="day-stops-modal-section" id="day-stops-modal-section" hidden>
                 <h4 id="day-stops-modal-title" class="day-stops-modal-title">🛣️ Stops on the way</h4>
                 <div class="draw-mode day-stops-kinds" id="day-stops-kinds" role="radiogroup" aria-label="Stop type">
                     <button type="button" class="draw-mode-btn" data-kind="fuel" role="radio">⛽ Fuel</button>
                     <button type="button" class="draw-mode-btn" data-kind="ev_charging" role="radio">🔌 Charging</button>
-                    <button type="button" class="draw-mode-btn" data-kind="restaurant" role="radio">🍽️ Lunch</button>
+                    <button type="button" class="draw-mode-btn" data-kind="restaurant" role="radio" data-i18n="stops_kind_food">🍽️ Food</button>
                 </div>
                 <div class="day-stops-note" id="day-stops-note"></div>
                 <div class="day-stops-list" id="day-stops-list"></div>

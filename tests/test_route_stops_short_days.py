@@ -1,9 +1,11 @@
 """
-Named stops (McDonald's, Shell) on short days and near a named town (Dec 2026).
+Food stops at any time, named stops (McDonald's, Shell) on short days, near a town (Dec 2026).
 
 logs/chat.jsonl 1 Dec: find_route_stops(kind=restaurant, query="McDonald's", day_number=N) on
 3.1-3.7 h days returned "These days end before lunchtime." without searching, the model asked
-"look anyway?" and repeated the same call. Google is mocked here.
+"look anyway?" and repeated the same call. Then the user: food is not tied to a lunchtime ("when
+I want to eat, I want to eat"): every driving day is searched along its length, `at` picks a
+time. Google is mocked here.
 """
 
 import json
@@ -55,7 +57,7 @@ def _mc_at(point, dlat=0.0, pid="mc"):
             "lat": point["lat"] + dlat, "lng": point["lng"], "address": "A9"}
 
 
-# ── short days + query ───────────────────────────────────────────────────────
+# ── food on short days ───────────────────────────────────────────────────────
 
 def test_short_day_with_query_gets_a_target_and_is_searched(calls):
     calls["places"] = lambda kind, points, r, q: [_mc_at(points[1], 0.02)]
@@ -63,7 +65,7 @@ def test_short_day_with_query_gets_a_target_and_is_searched(calls):
     assert res["status"] == "success"
     [t] = res["targets"]
     assert t["day_number"] == 2 and t["on_the_way"] is True
-    assert t["reason"] == "on the way (the day ends before lunchtime)"
+    assert t["reason"] == "food stop on the way"
     assert t["eta"] == "10:36" and abs(t["km"] - 130) < 2      # middle of the day: 1.6 h after 09:00
     assert calls["calls"] == [(3, 15000, "McDonald's")]          # 3 points along the day, found at 15 km
     c = t["candidates"][0]
@@ -71,10 +73,14 @@ def test_short_day_with_query_gets_a_target_and_is_searched(calls):
     assert "probes" not in t and "search_radii" not in t
 
 
-def test_short_day_without_query_is_unchanged(calls):
-    res = rs.plan_route_stops([_day(2, 3.2, 260)], "restaurant", day_number=2)
-    assert res["targets"] == [] and res["message"] == "These days end before lunchtime."
-    assert "query" in res["note"] and calls["calls"] == []       # nothing searched, model told how
+def test_short_day_without_query_is_searched_too(calls):
+    """No lunchtime any more: a 2.8 h day without a name gets places to eat (Nearby, 5 km first)."""
+    calls["places"] = lambda kind, points, r, q: [_mc_at(points[2], 0.01, "diner")]
+    res = rs.plan_route_stops([_day(2, 2.8, 210)], "restaurant", day_number=2)
+    [t] = res["targets"]
+    assert t["reason"] == "food stop on the way" and "message" not in res
+    assert calls["calls"] == [(3, 5000, None)]
+    assert t["candidates"][0]["place_id"] == "diner" and t["candidates"][0]["eta"] > t["eta"]
 
 
 def test_day_of_2_8_hours(calls):
@@ -85,10 +91,24 @@ def test_day_of_2_8_hours(calls):
     assert calls["calls"] == [(3, 15000, "McDonald's"), (3, 30000, "McDonald's")]   # max 6 calls
 
 
-def test_lunch_too_close_to_the_end_says_so(calls):
-    # 3.6 h from 09:00: the clock reaches 12:45 with < 0.5 h left
-    res = rs.plan_route_stops([_day(1, 3.6, 300)], "restaurant", query="McDonald's")
-    assert res["targets"][0]["reason"] == "on the way (lunchtime is too close to the day's end)"
+def test_at_a_time_on_a_long_day(calls):
+    res = rs.plan_route_stops([_day(1, 6.0, 480)], "restaurant", at="15:30", query="McDonald's")
+    [t] = res["targets"]
+    assert t["eta"] == "15:30" and t["reason"] == "around 15:30" and res["at"] == "15:30"
+    assert calls["calls"][0] == (1, 5000, "McDonald's")          # one point, the usual radii
+
+
+def test_at_a_time_after_the_day_ends_is_the_days_end(calls):
+    res = rs.plan_route_stops([_day(1, 3.0, 230)], "restaurant", at="15:30")
+    [t] = res["targets"]
+    assert t["reason"] == "at the day's end (you arrive before 15:30)"
+    assert abs(t["km"] - 230) < 2 and t["eta"] == "12:15"
+    assert rs.plan_route_stops([_day(1, 3.0, 230)], "restaurant", at="15")["at"] == "15:00"
+
+
+def test_at_that_is_not_a_time(calls):
+    res = rs.plan_route_stops([_day(1, 3.0, 230)], "restaurant", at="evening")
+    assert res["status"] == "error" and calls["calls"] == []
 
 
 def test_nothing_found_tells_the_model_what_to_do_instead(calls):
@@ -103,13 +123,21 @@ def test_short_city_day_uses_one_point(calls):
     assert calls["calls"][0] == (1, 15000, "pizza")
 
 
-def test_lunch_days_keep_their_lunch_and_short_days_are_added(calls):
+def test_every_day_gets_food_long_or_short(calls):
     trip = [_day(1, 6.0, 500), _day(2, 3.2, 260, start=(50.0, 12.0))]
     res = rs.plan_route_stops(trip, "restaurant", query="McDonald's")
     assert [(t["day_number"], t["reason"]) for t in res["targets"]] == [
-        (1, "lunchtime"), (2, "on the way (the day ends before lunchtime)")]
-    # lunch point from 5 km; the one short day from 3 points, starting at 15 km
-    assert calls["calls"] == [(1, 5000, "McDonald's"), (4, 15000, "McDonald's"), (4, 30000, "McDonald's")]
+        (1, "food stop on the way"), (2, "food stop on the way")]
+    # several days: the middle of each
+    assert calls["calls"] == [(2, 15000, "McDonald's"), (2, 30000, "McDonald's")]
+
+
+def test_stops_panel_whole_trip_without_query_is_capped(calls):
+    """The Stops panel asks for the whole trip, no name: one Nearby call per day (6 days max)."""
+    trip = [_day(n, 5.0, 400) for n in range(1, 10)]
+    res = rs.plan_route_stops(trip, "restaurant")
+    assert len(res["targets"]) == 6 and "7, 8, 9" in res["note"]
+    assert calls["calls"] == [(6, 5000, None), (6, 15000, None)]   # 6 calls, 12 if nothing at 5 km
 
 
 def test_many_short_days_are_capped(calls):
@@ -162,7 +190,7 @@ def test_stay_day_without_coordinates_uses_the_end_of_the_day_before(calls):
     res = rs.plan_route_stops(_with_stay([{"type": "stay"}]), "restaurant", day_number=2)
     t = res["targets"][0]
     assert t["reason"] == "near the campsite (stay day)" and abs(t["point"]["lng"] - 8.21) < 0.01
-    assert calls["calls"] == [(1, 5000, None), (1, 15000, None)]  # lunch: searched even without query
+    assert calls["calls"] == [(1, 5000, None), (1, 15000, None)]  # food: searched even without query
 
 
 def test_stay_day_fuel_without_query_is_said_without_promising_query(calls):
@@ -220,12 +248,16 @@ def test_add_route_stop_refuses_a_stay_day(monkeypatch):
     assert res == {"status": "error", "message": "Day 2 has no driving."}
 
 
-def test_lunch_on_a_short_day_prefers_the_place_nearest_to_lunchtime(calls):
-    # three McDonald's right at the route: start, middle, end of a 3.2 h day
-    calls["places"] = lambda kind, points, r, q: [_mc_at(p, 0.003, f"mc{i}") for i, p in enumerate(points)]
-    res = rs.plan_route_stops([_day(2, 3.2, 260)], "restaurant", query="McDonald's")
-    etas = [c["eta"] for c in res["targets"][0]["candidates"]]
-    assert etas == sorted(etas, reverse=True)                     # the later, the nearer to 12:45
+def test_food_along_the_day_offers_early_middle_and_late(calls):
+    """Three diners at the first stretch right on the route, one each later: not all three early."""
+    def places(kind, points, r, q):
+        a, b, c = points
+        return ([_mc_at(a, 0.001 * i, f"early{i}") for i in range(3)]
+                + [_mc_at(b, 0.004, "middle"), _mc_at(c, 0.006, "late")])
+    calls["places"] = places
+    t = rs.plan_route_stops([_day(2, 3.2, 260)], "restaurant", day_number=2)["targets"][0]
+    assert [c["place_id"] for c in t["candidates"]] == ["early0", "middle", "late"]
+    assert [c["eta"] for c in t["candidates"]] == sorted(c["eta"] for c in t["candidates"])
 
 
 # ── near ─────────────────────────────────────────────────────────────────────
@@ -311,18 +343,19 @@ def test_chat_tool_passes_near_and_query(monkeypatch):
     from navigation import dispatcher
     seen = {}
 
-    def fake_plan(schedules, kind, vehicle, departure, day_number, query=None, near=None):
-        seen.update(kind=kind, day=day_number, query=query, near=near)
+    def fake_plan(schedules, kind, vehicle, departure, day_number, query=None, near=None, at=None):
+        seen.update(kind=kind, day=day_number, query=query, near=near, at=at)
         return {"status": "success", "targets": []}
 
     monkeypatch.setattr("tools.route_stops.plan_route_stops", fake_plan)
     monkeypatch.setattr("tools.trip_store.get_trip_data", lambda tid: None)
     dispatcher._handle_find_route_stops({"kind": "restaurant", "query": "McDonald's", "near": "Leipzig",
-                                         "day_number": 2, "schedules": [_day(2, 3.2, 260)]})
-    assert seen == {"kind": "restaurant", "day": 2, "query": "McDonald's", "near": "Leipzig"}
+                                         "at": "15:00", "day_number": 2, "schedules": [_day(2, 3.2, 260)]})
+    assert seen == {"kind": "restaurant", "day": 2, "query": "McDonald's", "near": "Leipzig", "at": "15:00"}
     tool = next(t for t in dispatcher.OPENAI_TOOL_DEFINITIONS if t["function"]["name"] == "find_route_stops")
     props = tool["function"]["parameters"]["properties"]
-    assert "near" in props and "near" in props["query"]["description"]
+    assert "near" in props and "at" in props and "near" in props["query"]["description"]
+    assert "12:45" not in tool["function"]["description"] and "lunch" not in tool["function"]["description"]
     assert "look anyway" in tool["function"]["description"]
 
 
@@ -330,8 +363,8 @@ def test_endpoint_passes_near(monkeypatch):
     from tools import server
     seen = {}
 
-    def fake_plan(schedules, kind, vehicle, departure, day_number, query=None, near=None):
-        seen.update(query=query, near=near, day=day_number)
+    def fake_plan(schedules, kind, vehicle, departure, day_number, query=None, near=None, at=None):
+        seen.update(query=query, near=near, day=day_number, at=at)
         return {"status": "success", "targets": []}
 
     monkeypatch.setattr("tools.route_stops.plan_route_stops", fake_plan)
@@ -339,9 +372,9 @@ def test_endpoint_passes_near(monkeypatch):
     monkeypatch.setattr("tools.user_memory.remembered_vehicle", lambda uid: None)
     client = server.app.test_client()
     r = client.post("/api/route_stops", json={"trip_id": "t", "kind": "restaurant", "day_number": 2,
-                                              "query": "McDonald's", "near": "Leipzig"})
+                                              "query": "McDonald's", "near": "Leipzig", "at": "15:00"})
     assert r.status_code == 200
-    assert seen == {"query": "McDonald's", "near": "Leipzig", "day": 2}
+    assert seen == {"query": "McDonald's", "near": "Leipzig", "day": 2, "at": "15:00"}
 
 
 # ── the user's real days (read once from the DB, only the fields route_stops reads) ──
@@ -349,11 +382,10 @@ def test_endpoint_passes_near(monkeypatch):
 @pytest.mark.parametrize("trip,day", [("cf708af5", 2), ("5e6fca98", 3)])
 def test_real_short_days_now_search_mcdonalds(calls, trip, day):
     days = [d for d in json.load(open(FIXTURE)) if d["trip"] == trip]
-    assert days[0]["driving_hours"] in (3.2, 3.7)
-    assert rs.find_targets(days, "restaurant", day_number=day) == []   # no lunch point by the clock
+    assert days[0]["driving_hours"] in (3.2, 3.7)                 # had no lunch point by the clock
     calls["places"] = lambda kind, points, r, q: [_mc_at(points[1], 0.01)]
     res = rs.plan_route_stops(days, "restaurant", day_number=day, query="McDonald's")
     [t] = res["targets"]
-    assert t["on_the_way"] and "before lunchtime" not in res.get("message", "")
+    assert t["on_the_way"] and t["reason"] == "food stop on the way" and "message" not in res
     assert calls["calls"] == [(3, 15000, "McDonald's")]
     assert t["candidates"][0]["name"] == "McDonald's"

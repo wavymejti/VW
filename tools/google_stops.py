@@ -63,7 +63,7 @@ def _nearby(kind, point, radius_m):
     return data.get("places") or []
 
 
-# Places to eat whose main type is not "*_restaurant" (pub = Kneipe, often serves lunch).
+# Places to eat whose main type is not "*_restaurant" (pub = Kneipe, often serves food).
 FOOD_TYPES = {"diner", "bar_and_grill", "food_court", "pub", "gastropub", "cafeteria", "steak_house"}
 
 
