@@ -615,6 +615,99 @@ def get_chat_session(user_id=None, trip_id=None, lang="pl", conversation_id=None
     return sess
 
 
+# ── A loaded trip comes back with its conversation ─────────────
+# The model gets the last 30 messages (tokens); the chat panel shows up to 100 — enough
+# to scroll back through a trip's planning without sending a huge history.
+_TRIP_CHAT_FOR_MODEL = 30
+_TRIP_CHAT_FOR_UI = 100
+
+
+def _owned_trip(trip_id, user_id):
+    """{"id", "title"} of the user's own trip, or None (missing, someone else's, not a UUID)."""
+    if not trip_id or not user_id:
+        return None
+    try:
+        uuid.UUID(str(trip_id))
+        uuid.UUID(str(user_id))
+    except ValueError:
+        return None
+    with get_engine().connect() as conn:
+        row = conn.execute(
+            text("SELECT id, title FROM trips WHERE id = :tid AND user_id = :uid"),
+            {"tid": str(trip_id), "uid": str(user_id)},
+        ).fetchone()
+    return {"id": str(row[0]), "title": row[1]} if row else None
+
+
+def _trip_chat_messages(trip_id, limit=_TRIP_CHAT_FOR_UI):
+    """The trip's last `limit` user / assistant messages, oldest first."""
+    with get_engine().connect() as conn:
+        rows = conn.execute(
+            text("SELECT role, content, created_at FROM chat_messages "
+                 "WHERE trip_id = :tid AND role IN ('user', 'assistant') "
+                 "ORDER BY created_at DESC LIMIT :n"),
+            {"tid": str(trip_id), "n": int(limit)},
+        ).fetchall()
+    from navigation.chat_handler import _parse_slot_state
+    # Older assistant messages were stored with the <slot_state> block: show what the user saw.
+    return [{"role": r[0],
+             "content": _parse_slot_state(r[1])[0] if r[0] == "assistant" else r[1],
+             "created_at": r[2].isoformat() if hasattr(r[2], "isoformat") else r[2]}
+            for r in reversed(rows)]
+
+
+def _pin_trip_to_chat(chat, trip_id):
+    """
+    Make `trip_id` the chat's trip: its last messages replace the conversation the model
+    sees (after the system prompt), the half-filled planning slots are dropped, and the
+    trip becomes the active one (here and in the Flask session).
+
+    Returns:
+        list: the trip's messages for the chat panel (up to _TRIP_CHAT_FOR_UI).
+    """
+    messages = _trip_chat_messages(trip_id, _TRIP_CHAT_FOR_UI)
+    history = chat.get("history") or []
+    system = []
+    for m in history:
+        if m.get("role") != "system":
+            break
+        system.append(m)
+    chat["history"] = system + [{"role": m["role"], "content": m["content"]}
+                                for m in messages[-_TRIP_CHAT_FOR_MODEL:]]
+    chat["active_trip_id"] = trip_id
+    chat["trip_id"] = trip_id
+    chat["slot_state"] = None
+    # A summary of another trip must not answer get_trip_summary for this one.
+    chat.pop("last_trip_summary", None)
+    chat.pop("last_trip_rows", None)
+    session["active_trip_id"] = trip_id
+    return messages
+
+
+@app.route("/api/chat/open_trip", methods=["POST"])
+def api_chat_open_trip():
+    """
+    A trip loaded from Trips becomes the trip of this chat (conversation_id), and comes
+    back with its conversation: {status, trip_id, title, messages: [{role, content,
+    created_at}]} — the last _TRIP_CHAT_FOR_UI messages (the model gets the last
+    _TRIP_CHAT_FOR_MODEL of them).
+    """
+    user_id = session.get("user_id")
+    if not user_id:
+        return jsonify({"status": "error", "message": "Not authenticated"}), 401
+    data = request.get_json(silent=True) or {}
+    trip_id = str(data.get("trip_id") or "").strip()
+    trip = _owned_trip(trip_id, user_id)
+    if not trip:
+        return jsonify({"status": "error", "message": "Trip not found"}), 404
+    conversation_id = str(data.get("conversation_id") or "").strip()[:64] or None
+    chat = get_chat_session(user_id=user_id, trip_id=trip["id"], lang=_lang(data.get("lang")),
+                            conversation_id=conversation_id)
+    messages = _pin_trip_to_chat(chat, trip["id"])
+    return jsonify({"status": "success", "trip_id": trip["id"], "title": trip["title"],
+                    "messages": messages})
+
+
 # ── App version (shown subtly in the nav rail) ────────────────
 def _read_app_version():
     root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -782,8 +875,15 @@ def api_chat():
     active_trip_id = session.get("active_trip_id")
     chat = get_chat_session(user_id=user_id, trip_id=active_trip_id, lang=lang,
                             conversation_id=conversation_id)
+    # The trip shown on the page (loaded from Trips) — after a server restart the chat
+    # session is new and wouldn't know it. Only the user's own trip is pinned.
+    shown_trip_id = str(data.get("active_trip_id") or "").strip() or None
+    if user_id and shown_trip_id and shown_trip_id != chat.get("active_trip_id") \
+            and _owned_trip(shown_trip_id, user_id):
+        _pin_trip_to_chat(chat, shown_trip_id)
+        active_trip_id = shown_trip_id
     if conversation_id:
-        # A fresh conversation only knows the trips planned in it.
+        # A fresh conversation only knows the trips planned (or loaded) in it.
         active_trip_id = chat.get("active_trip_id")
     print(f"[api_chat] user_id={user_id!r} conv={conversation_id!r} lang={lang!r} active_trip_id={active_trip_id!r} msg={user_message[:30]!r} loc={user_location!r}")
     chat["lang"] = lang
@@ -837,12 +937,18 @@ def api_plan_form():
 
 @app.route("/api/chat/history", methods=["GET"])
 def api_chat_history():
-    """Get stored chat history for the logged-in user or active trip."""
+    """Get stored chat history for the logged-in user or active trip (the user's own only)."""
     user_id = session.get("user_id")
     trip_id = request.args.get("trip_id") or session.get("active_trip_id")
 
+    if trip_id and not user_id:
+        if request.args.get("trip_id"):
+            return jsonify({"status": "error", "message": "Not authenticated"}), 401
+        trip_id = None  # an anonymous chat's trip: never saved, so no messages
     if not user_id and not trip_id:
         return jsonify({"status": "success", "messages": []})
+    if trip_id and not _owned_trip(trip_id, user_id):
+        return jsonify({"status": "error", "message": "Trip not found"}), 404
 
     try:
         engine = get_engine()
