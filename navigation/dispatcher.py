@@ -957,6 +957,23 @@ def _recalculate_day_route(conn, schedule_id, waypoints, report=None):
                 report["dropped_via"] = dropped
                 report["warning"] = off_road_warning(dropped, n_via)
 
+        # Points reached only by a long detour (a pass closed in winter): one more call without them.
+        via_at = [i for i, w in enumerate(waypoints) if w.get("type") == "via" and 0 < i < len(waypoints) - 1]
+        if directions and via_at and not directions_kwargs.get("optimize_waypoints"):
+            from tools.plan_route import directions_without_detours, detour_warning
+            kept_kwargs = {**directions_kwargs, "waypoints": [
+                (f"via:{w['lat']},{w['lng']}" if w.get("type") == "via" else f"{w['lat']},{w['lng']}")
+                for w in waypoints[1:-1]]}
+            directions, skipped = directions_without_detours(
+                client, kept_kwargs, directions, waypoints, via_at, log_label="day route")
+            if skipped:
+                gone = [waypoints[i] for i in skipped]
+                waypoints = [w for i, w in enumerate(waypoints) if i not in set(skipped)]
+                intermediates = waypoints[1:-1]
+                if report is not None:
+                    report["detour_via"] = [{"lat": w["lat"], "lng": w["lng"]} for w in gone]
+                    report["warning"] = " ".join(x for x in (report.get("warning"), detour_warning(gone)) if x)
+
         if directions:
             route = directions[0]
             legs = route.get("legs", [])

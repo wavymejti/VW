@@ -389,6 +389,9 @@ def _find_overnight_by_setting(lat, lng, setting, radius_km=50):
 
 
 MAX_VIA_POINTS = 20
+# A day this much over max_daily_drive_hours (7.5 h at 6 h): re-plan with a day more, if allowed.
+LONG_DAY_FACTOR = 1.25
+MAX_LONG_DAY_RETRIES = 2
 # Google Directions takes at most 25 waypoints per request (pass-through ones included).
 MAX_DIRECTIONS_WAYPOINTS = 23
 
@@ -485,6 +488,111 @@ def directions_skipping_bad_via(client, kwargs, max_drops=MAX_DROPPED_VIA, max_c
     return [], [_via_point(waypoints[i]) for i in dropped]
 
 
+# A drawn point Google can reach, but only by a long detour (a mountain range without a road
+# across, a pass closed in winter): logs/chat.jsonl index 178, Brezovica -> Venice lagoon, three
+# points in the Julian Alps made the route 937 km for a 346 km line (Bled -> Kobarid 352 km).
+# Measured on the real routes (route km between a point's neighbours / straight km through it):
+# those three 4.8, 7.2 and 9.5 (127-281 km extra); five good drawings (index 172, 173, 175, 176)
+# at most 2.14 (but up to 215 km extra on long segments) -> both conditions.
+DETOUR_RATIO = 4.0
+DETOUR_EXCESS_KM = 100
+MAX_DETOUR_VIA = 4
+# Without them the route must be clearly shorter to be taken (178: 937 -> 726 km = 0.78; the rest
+# of the line still crosses the Alps, so not much shorter than that).
+DETOUR_ACCEPT_SHARE = 0.85
+
+
+def _route_path(legs):
+    """Points along the route ([{"lat", "lng", "km"}]) from its steps' polylines."""
+    pts, prev = [], None
+    for leg in legs or []:
+        for step in leg.get("steps") or []:
+            for p in _step_geometry(step, prev or step.get("start_location") or step["end_location"]):
+                pts.append(p)
+                prev = p
+    out, km = [], 0.0
+    for i, p in enumerate(pts):
+        if i:
+            km += _haversine_distance(pts[i - 1]["lat"], pts[i - 1]["lng"], p["lat"], p["lng"])
+        out.append({"lat": p["lat"], "lng": p["lng"], "km": km})
+    return out
+
+
+def detour_via_points(legs, anchors, via_index, ratio=DETOUR_RATIO, excess_km=DETOUR_EXCESS_KM,
+                      max_points=MAX_DETOUR_VIA):
+    """
+    Pass-through points the route reaches only by a long detour. No Google call: the route
+    (legs) is measured between each point's neighbours in `anchors` (start, points in order,
+    end) and compared with the straight line through the point.
+
+    Args:
+        anchors: [{"lat", "lng"}] in route order; via_index: which of them are pass-through
+            points that may be left out (positions in `anchors`).
+    Returns:
+        [position in anchors], the worst first, at most `max_points`.
+    """
+    path = _route_path(legs)
+    if len(path) < 2 or len(anchors) < 3:
+        return []
+    # Nearest route point of each anchor, never going back along the route.
+    pos, start = [], 0
+    for a in anchors:
+        coslat = math.cos(math.radians(a["lat"]))
+        best = min(range(start, len(path)),
+                   key=lambda i: (path[i]["lat"] - a["lat"]) ** 2 + ((path[i]["lng"] - a["lng"]) * coslat) ** 2)
+        pos.append(best)
+        start = best
+    found = []
+    for i in via_index:
+        if not 0 < i < len(anchors) - 1:
+            continue
+        along = path[pos[i + 1]]["km"] - path[pos[i - 1]]["km"]
+        straight = sum(_haversine_distance(x["lat"], x["lng"], y["lat"], y["lng"])
+                       for x, y in ((anchors[i - 1], anchors[i]), (anchors[i], anchors[i + 1])))
+        if straight > 0 and along / straight >= ratio and along - straight >= excess_km:
+            found.append((along - straight, i))
+    return [i for _, i in sorted(found, reverse=True)[:max_points]]
+
+
+def detour_warning(skipped):
+    if not skipped:
+        return None
+    n = len(skipped)
+    return (f"Skipped {n} point{'s' if n > 1 else ''} of the drawn line that cross{'es' if n == 1 else ''} "
+            "an area without a direct road (the route would make a long detour).")
+
+
+def _route_km(directions):
+    return sum(l["distance"]["value"] for l in directions[0].get("legs", [])) / 1000 if directions else 0
+
+
+def directions_without_detours(client, kwargs, directions, anchors, via_index, log_label="directions"):
+    """
+    After a route along a drawn line was found: leave out the points it reaches only by a long
+    detour (detour_via_points) and ask Google once more. The new route is taken only when it is
+    clearly shorter (DETOUR_ACCEPT_SHARE). Cost: no call without such points, one with them.
+
+    Args:
+        kwargs: the Directions request that gave `directions`; its waypoints hold the points of
+            `anchors[1:-1]` in the same order.
+    Returns:
+        (directions, skipped positions in anchors)
+    """
+    bad = detour_via_points(directions[0].get("legs") if directions else [], anchors, via_index)
+    if not bad:
+        return directions, []
+    drop = {f"{anchors[i]['lat']},{anchors[i]['lng']}" for i in bad}
+    wps = [w for w in kwargs.get("waypoints") or [] if (w[4:] if _is_via(w) else w) not in drop]
+    retry = client.directions(**{**kwargs, "waypoints": wps})
+    old_km, new_km = _route_km(directions), _route_km(retry)
+    if retry and new_km <= old_km * DETOUR_ACCEPT_SHARE:
+        print(f"[{log_label}] left out {len(bad)} detour point(s): {old_km:.0f} -> {new_km:.0f} km")
+        return retry, sorted(bad)
+    print(f"[{log_label}] detour point(s) {sorted(bad)} kept: without them {new_km:.0f} km "
+          f"(was {old_km:.0f} km)")
+    return directions, []
+
+
 def off_road_warning(dropped, total):
     """User-facing note on drawn points left out (None if none were)."""
     if not dropped:
@@ -574,6 +682,8 @@ def plan_route(
     route_stops=None,
     via_points=None,
     more_days_if_needed=False,
+    _retry=0,
+    _total_route=None,
 ):
     """
     Plan a multi-day route from origin to destination.
@@ -611,12 +721,16 @@ def plan_route(
             day's directions but are no stops: no marker, no day split of their own.
         more_days_if_needed (bool): num_days was only estimated (the start form's "Auto"): add
             driving days when the route needs more than num_days x max_daily_drive_hours,
-            instead of failing.
+            instead of failing, and when one day comes out much longer than that
+            (LONG_DAY_FACTOR; at most MAX_LONG_DAY_RETRIES more plans).
+        _retry, _total_route: internal (a re-plan with one more day reuses the total route).
 
     Returns:
         dict: Complete trip plan with daily schedules, plus `warnings`
             (things the user should be told, e.g. no campsite found).
     """
+    # The arguments as given (a re-plan with one more day repeats the call).
+    call_args = {k: v for k, v in locals().items() if k not in ("_retry", "_total_route")}
     if preferred_amenities is None:
         preferred_amenities = []
 
@@ -744,7 +858,9 @@ def plan_route(
     normalized_waypoints = kept_waypoints
 
     # Step 1: Get the total route via Google Maps
-    if ordered:
+    if _total_route is not None:
+        total_route = _total_route
+    elif ordered:
         # Every stop (also the ones to sleep at) shapes the route, in the user's order.
         total_route = _compute_total_route(origin, destination, round_trip, route_out,
                                            return_waypoints=route_back, ordered=True,
@@ -757,9 +873,13 @@ def plan_route(
     if total_route.get("dropped_via"):
         # Off-road points of a drawn line: left out of the days and of the saved drawing too.
         bad = {(round(p["lat"], 6), round(p["lng"], 6)) for p in total_route["dropped_via"]}
-        drawn = len(via)
+        drawn = total_route.setdefault("via_drawn", len(via))
         via = [p for p in via if (round(p["lat"], 6), round(p["lng"], 6)) not in bad]
         warnings.append(off_road_warning(total_route["dropped_via"], drawn))
+    if total_route.get("detour_via"):
+        bad = {(round(p["lat"], 6), round(p["lng"], 6)) for p in total_route["detour_via"]}
+        via = [p for p in via if (round(p["lat"], 6), round(p["lng"], 6)) not in bad]
+        warnings.append(detour_warning(total_route["detour_via"]))
 
     total_duration_hours = total_route["duration_hours"]
     total_distance_km = total_route["distance_km"]
@@ -1212,6 +1332,19 @@ def plan_route(
                     f"{max_daily_km:.0f} km limit (campsite detour or a long stretch)."
                 )
 
+    # One day much longer than the daily limit (the equal split meets a slow stretch, or the
+    # campsite is far on): with an estimated day count, plan again with one more day.
+    long_days = [d for d in daily_schedules
+                 if (d.get("driving_hours") or 0) > max_daily_drive_hours * LONG_DAY_FACTOR]
+    if long_days and more_days_if_needed and _retry < MAX_LONG_DAY_RETRIES:
+        print(f"  ↻ day(s) {[d['day_number'] for d in long_days]} over "
+              f"{max_daily_drive_hours * LONG_DAY_FACTOR:g} h: planning again with {num_days + 1} days")
+        return plan_route(**{**call_args, "num_days": num_days + 1, "via_points": via},
+                          _retry=_retry + 1, _total_route=total_route)
+    for d in long_days:
+        warnings.append(f"Day {d['day_number']} is about {d['driving_hours']:.1f} h of driving "
+                        f"(over your {max_daily_drive_hours:g} h a day).")
+
     # Step 4: Build trip object
     trip = {
         "id": str(uuid.uuid4()),
@@ -1271,6 +1404,7 @@ def _compute_total_route(origin, destination, round_trip=False, waypoints=None,
     if waypoints is None:
         waypoints = []
 
+    detour_via = []
     try:
         client = get_maps_client()
         normalized_wps = _normalize_waypoints(waypoints, client)
@@ -1308,6 +1442,20 @@ def _compute_total_route(origin, destination, round_trip=False, waypoints=None,
                 traffic_model="best_guess",
                 optimize_waypoints=optimize
             ), log_label="total route")
+
+        if directions and via_points and not normalized_wps and not round_trip:
+            # A pure drawn line (no stops): points only reachable by a long detour go too.
+            kept = [p for p in via_points
+                    if not any(abs(p["lat"] - d["lat"]) < 1e-6 and abs(p["lng"] - d["lng"]) < 1e-6
+                               for d in dropped_via)]
+            anchors = [origin, *kept, destination]
+            req = dict(origin=f"{origin['lat']},{origin['lng']}",
+                       destination=f"{destination['lat']},{destination['lng']}",
+                       waypoints=[f"via:{p['lat']},{p['lng']}" for p in kept], mode="driving",
+                       departure_time="now", traffic_model="best_guess", optimize_waypoints=False)
+            directions, skipped = directions_without_detours(
+                client, req, directions, anchors, range(1, len(anchors) - 1), log_label="total route")
+            detour_via = [anchors[i] for i in skipped]
 
         if not directions:
             if via_points:
@@ -1349,6 +1497,7 @@ def _compute_total_route(origin, destination, round_trip=False, waypoints=None,
             "duration_hours": total_duration_s / 3600,
             "legs": legs,
             "dropped_via": dropped_via,
+            "detour_via": detour_via,
         }
 
     except Exception as e:
