@@ -224,8 +224,13 @@ def reshape_route(trip_id, stroke):
                      "waypoints": r[2] if isinstance(r[2], list) else json.loads(r[2] or "[]"),
                      "route_polyline": r[3]} for r in rows]
             plan = plan_reshape(days, stroke)
+            off_road = []  # (day number, warning) for drawn points Google could not route through
             for i, wps in plan["days"].items():
-                if not _recalculate_day_route(conn, days[i]["id"], [dict(w) for w in wps]):
+                report = {}
+                ok = _recalculate_day_route(conn, days[i]["id"], [dict(w) for w in wps], report=report)
+                if ok and report.get("warning"):
+                    off_road.append((days[i]["day_number"], report["warning"]))
+                if not ok:
                     # Google found no road along the line (ZERO_RESULTS). Raising rolls back the
                     # days already recalculated in this transaction.
                     raise ReshapeError(
@@ -250,7 +255,7 @@ def reshape_route(trip_id, stroke):
 
     data = get_trip_data(trip_id) or {}
     numbers = [days[i]["day_number"] for i in sorted(plan["days"])]
-    warnings = []
+    warnings = [f"Day {n}: {w}" for n, w in sorted(off_road)]
     for d in data.get("daily_schedules") or []:
         if d.get("day_number") in numbers and (d.get("driving_hours") or 0) > LONG_DAY_HOURS:
             warnings.append(f"Day {d['day_number']} is now about {d['driving_hours']:.1f} h of driving.")

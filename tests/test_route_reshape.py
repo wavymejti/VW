@@ -210,9 +210,12 @@ def _fake_db(monkeypatch, days, hours=None, recalc=lambda conn, sid, wps: True, 
     engine = _Engine(days, hours)
     calls = []
 
-    def _recalc(conn, sid, wps):
+    import inspect
+    takes_report = len(inspect.signature(recalc).parameters) >= 4
+
+    def _recalc(conn, sid, wps, report=None):
         calls.append(sid)
-        return recalc(conn, sid, wps)
+        return recalc(conn, sid, wps, report) if takes_report else recalc(conn, sid, wps)
     monkeypatch.setattr(tools.db, "get_engine", lambda: engine)
     monkeypatch.setattr(tools.trip_store, "get_trip_data", lambda tid: trip_data or {"daily_schedules": []})
     monkeypatch.setattr(navigation.dispatcher, "_recalculate_day_route", _recalc)
@@ -252,6 +255,23 @@ def test_a_long_but_possible_day_is_saved_with_a_warning(monkeypatch):
     out = reshape_route("t1", DETOUR)
     assert out["status"] == "success" and engine.committed
     assert out["warnings"] == ["Day 2 is now about 9.1 h of driving."]
+
+
+def test_off_road_points_of_the_line_are_skipped_with_a_warning(monkeypatch):
+    """_recalculate_day_route leaves out via points Google can't route through (vw-b1's
+    helper); the reshape result tells the user which day lost some of the line."""
+    from navigation.route_reshape import reshape_route
+
+    def recalc(conn, sid, wps, report):
+        if report is not None:
+            report["dropped_via"] = [{"lat": 49.0, "lng": 13.4}]
+            report["warning"] = "Skipped 1 point of the drawn line that is off roads (Google finds no road there)."
+        return True
+    engine, calls = _fake_db(monkeypatch, _trip(), hours={"d2": 6.0}, recalc=recalc)
+    out = reshape_route("t1", DETOUR)
+    assert out["status"] == "success" and engine.committed
+    assert out["warnings"] == ["Day 2: Skipped 1 point of the drawn line that is off roads "
+                               "(Google finds no road there)."]
 
 
 def test_endpoint_answers_400_for_a_reshape_error(monkeypatch):
