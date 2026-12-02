@@ -196,5 +196,43 @@ def test_reverse_geocode_only_a_plus_code_falls_back_to_readable_text():
     assert "+" not in res["name"] and "°N" in res["name"] and "°E" in res["name"]
 
 
+
+# ── Open water: "near <town>" from a point of the line on land (2 Dec 2026, 176/178) ──
+# What Google really answered for both lagoon ends (checked 2 Dec, 4 Geocoding calls): one
+# plus_code result, and nothing at all with result_type=locality.
+LAGOON = [{"formatted_address": "8FQJ8G4X+66", "types": ["plus_code"],
+           "address_components": [{"long_name": "8FQJ8G4X+66", "types": ["plus_code"]}]}]
+CAVALLINO = [{"formatted_address": "30013 Cavallino-Treporti VE, Italy", "address_components": [
+    {"long_name": "Cavallino-Treporti", "types": ["locality", "political"]},
+    {"long_name": "Metropolitan City of Venice", "types": ["administrative_area_level_2", "political"]},
+    {"long_name": "Italy", "types": ["country", "political"]}]}]
+
+
+def _reverse_near(near, answers):
+    client = MagicMock()
+    client.reverse_geocode.side_effect = list(answers)
+    with patch("tools.maps_client.get_client", return_value=client):
+        res = reverse_geocode_coordinates(45.3056, 12.5480, lang="en", near=near)
+    return res, client.reverse_geocode.call_count
+
+
+def test_water_is_named_after_the_town_near_the_line():
+    res, calls = _reverse_near({"lat": 45.4733, "lng": 12.6019}, [LAGOON, CAVALLINO])
+    assert res["name"] == "near Cavallino-Treporti" and res["near"] == "Cavallino-Treporti"
+    assert calls == 2                       # one extra lookup, only because the first had no name
+
+
+def test_water_without_a_point_near_stays_coordinates():
+    res, calls = _reverse_near(None, [LAGOON])
+    assert "°N" in res["name"] and calls == 1
+    res, calls = _reverse_near({"lat": 46.5, "lng": 12.5}, [LAGOON])    # 130 km away: no name
+    assert "°N" in res["name"] and calls == 1
+
+
+def test_a_named_place_never_looks_further():
+    res, calls = _reverse_near({"lat": 45.4733, "lng": 12.6019}, [CAVALLINO])
+    assert res["name"] == "Cavallino-Treporti, Italy" and calls == 1
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -56,13 +56,55 @@ def _without_plus_code(text):
     return _PLUS_CODE.sub("", text, count=1).strip(" ,")
 
 
+def _town_near(client, near, origin, lang):
+    """The town (locality / postal town / district / area) at `near`: one Geocoding call; None
+    without a usable point (missing, same place, more than NEAR_MAX_KM away) or a name."""
+    import math
+    coords = sanitize_coordinates((near or {}).get("lat"), (near or {}).get("lng")) if isinstance(near, dict) else None
+    if not coords:
+        return None
+    dlat = math.radians(coords[0] - origin[0])
+    dlng = math.radians(coords[1] - origin[1]) * math.cos(math.radians(origin[0]))
+    km = 6371 * math.hypot(dlat, dlng)
+    if km < 0.5 or km > NEAR_MAX_KM:
+        return None
+    try:
+        results = client.reverse_geocode(coords, language=lang) or []
+    except Exception as err:
+        logger.warning("Google Maps reverse geocode (near) failed for %s: %s", coords, err)
+        return None
+    found = {}
+    for res in results:
+        for comp in res.get("address_components", []):
+            types = comp.get("types", [])
+            for key in ("locality", "postal_town", "administrative_area_level_3",
+                        "administrative_area_level_2", "natural_feature"):
+                if key in types and key not in found:
+                    found[key] = comp.get("long_name")
+    for key in ("locality", "postal_town", "administrative_area_level_3",
+                "administrative_area_level_2", "natural_feature"):
+        if found.get(key):
+            return found[key]
+    return None
+
+
+# "near <town>" only for a town this close (km); farther away the name would mislead.
+NEAR_MAX_KM = 40
+
+
 def reverse_geocode_coordinates(
     lat: float,
     lng: float,
     lang: str = "pl",
+    near: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Reverse geocode coordinates into a human-readable location name.
+
+    `near` ({"lat", "lng"}, optional): a point close by on land, e.g. the previous point of a line
+    drawn on the map. Only when the point itself has no name at all (open water, a lagoon:
+    Google returns nothing but a Plus Code, also for result_type=locality), `near` is looked up
+    once more and the place is named "near <town>" (key "near" = the town).
 
     Uses Google Maps Geocoding API when available, with a graceful
     fallback to formatted coordinate strings.
@@ -144,8 +186,13 @@ def reverse_geocode_coordinates(
             elif readable:
                 display_name = readable
             else:
-                # Only a Plus Code (open water, a lagoon, empty land): coordinates read better.
+                # Only a Plus Code (open water, a lagoon, empty land): the town next to it, else
+                # coordinates (they read better than a Plus Code).
                 display_name = fallback_name
+                town = _town_near(client, near, (c_lat, c_lng), lang)
+                if town:
+                    return {"status": "success", "name": f"near {town}", "near": town, "city": None,
+                            "country": None, "address": formatted_address, "lat": c_lat, "lng": c_lng}
 
             return {
                 "status": "success",

@@ -59,3 +59,37 @@ def test_zoom_until_the_first_touch_and_a_hint_on_a_wide_map():
     assert "zoom.hidden = true" in down
     html = _read("frontend", "index.html")
     assert 'id="draw-zoom"' in html and 'data-zoom="1"' in html and 'data-zoom="-1"' in html
+
+
+# ── New route from a point on the saved trip keeps its start (2 Dec, logs 176-178) ──
+
+def test_new_route_from_the_trip_keeps_its_start_by_default():
+    js = _read("frontend", "app.js")
+    summary = _fn(js, "_showDrawSummary", "// \"Change this part\"")
+    assert "d.keepPlan = _keepStartPlan(d);" in summary and "drawState.keepStart = true;" in summary
+    plan = _fn(js, "_keepStartPlan", "function _showDrawEnds(")
+    assert "_kmToRoute(d.start, pts) > RESHAPE_SNAP_KM" in plan and "trip.trip.origin.label" in plan
+    send = _fn(js, "planDrawnRoute", "function _drawnRoutePlanned(")
+    assert "if (_keepStartOn()) {" in send and "form.keep_trip_id = state.currentTrip.trip.id;" in send
+    mode = _fn(js, "setDrawMode", "// Name of a line's end.")
+    assert "along your trip, then along your line to" in mode
+    html = _read("frontend", "index.html")
+    assert re.search(r'id="draw-keep"[^>]*hidden', html)
+    assert 'data-keep="1"' in html and 'data-keep="0"' in html and ">Only the line<" in html
+
+
+def test_after_skips_nights_new_route_shows_the_kept_start():
+    js = _read("frontend", "app.js")
+    fn = _fn(js, "changeTripWithLine", "// \"Driving per day\"")
+    branch = fn[fn.index("if (result.status !== 'success'"):fn.index("stopDrawing();")]
+    assert "'skips_nights'" in branch and "setDrawMode('new')" in branch
+    mode = _fn(js, "setDrawMode", "// Name of a line's end.")
+    assert "const keep = mode === 'new' && _keepStartOn();" in mode and "_showDrawEnds();" in mode
+
+
+def test_line_ends_in_water_are_named_after_the_next_point():
+    js = _read("frontend", "app.js")
+    name = _fn(js, "_placeName", "function _keepStartOn(")
+    assert "near: near || null" in name and "res.near" in name
+    summary = _fn(js, "_showDrawSummary", "// \"Change this part\"")
+    assert "_placeName(d.end, d.via[d.via.length - 1])" in summary

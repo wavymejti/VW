@@ -847,7 +847,8 @@ def api_reverse_location():
     lng = data.get("lng")
     lang = _lang(data.get("lang"))
 
-    result = reverse_geocode_coordinates(lat, lng, lang=lang)
+    near = data.get("near") if isinstance(data.get("near"), dict) else None
+    result = reverse_geocode_coordinates(lat, lng, lang=lang, near=near)
     return jsonify(result)
 
 
@@ -922,6 +923,20 @@ def api_plan_form():
     form = data.get("form") or {}
     lang = _lang(data.get("lang"))
     user_id = session.get("user_id")
+
+    # A line drawn from a point on the user's saved trip ("New route", keep the trip's start):
+    # the new trip starts where that one did and follows it to the line (plan_form.keep_trip_start).
+    keep_id = form.get("keep_trip_id") if (form.get("mode") or "").strip().lower() == "drawn" else None
+    if keep_id:
+        from navigation.plan_form import keep_trip_start, FormError
+        from tools.plan_route import load_plan_params
+        if not _owned_trip(keep_id, user_id):
+            return jsonify({"status": "error", "message": "Trip not found"}), 404
+        try:
+            form = keep_trip_start(form, _get_trip_data(keep_id) or {}, load_plan_params(keep_id))
+        except FormError as e:
+            return jsonify({"status": "error", "message": str(e)}), 400
+
     conversation_id = (data.get("conversation_id") or "").strip()[:64] or None
     chat = get_chat_session(user_id=user_id, trip_id=None, lang=lang,
                             conversation_id=conversation_id)

@@ -3124,7 +3124,7 @@ function isTouchScreen() {
 const MAX_DRAWN_VIA = 20;
 const VIA_STEP_KM = 10;
 const drawState = { active: false, pointerId: null, px: [], line: null, projection: null, drawn: null,
-    mode: 'new' };
+    mode: 'new', keepStart: true };
 // A line whose two ends are this close (km) to the saved route changes only that stretch.
 const RESHAPE_SNAP_KM = 20;
 const DRAW_BUTTON_TEXT = { reshape: 'Change the route', extend: 'Extend the trip', new: 'Plan this route' };
@@ -3393,10 +3393,21 @@ function setDrawMode(mode) {
         btn.setAttribute('aria-checked', on ? 'true' : 'false');
     });
     const d = drawState.drawn;
+    const keep = mode === 'new' && _keepStartOn();
+    const keepBox = _drawEl('draw-keep');
+    if (keepBox) keepBox.hidden = !(mode === 'new' && d && d.keepPlan);
+    document.querySelectorAll('#draw-keep .draw-mode-btn').forEach(btn => {
+        const on = (btn.dataset.keep === '1') === keep;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
     const fields = _drawEl('draw-new-fields');
     if (fields) fields.hidden = mode === 'reshape';
     const startWrap = _drawEl('draw-start-wrap');
-    if (startWrap) startWrap.hidden = mode === 'extend';     // the new days follow the trip
+    // the new days follow the trip (extend); keeping the start, the trip's date and Auto days
+    if (startWrap) startWrap.hidden = mode === 'extend' || keep;
+    const daysWrap = _drawEl('draw-days-wrap');
+    if (daysWrap) daysWrap.hidden = keep;
     const daysLabel = _drawEl('draw-days-label');
     if (daysLabel) daysLabel.textContent = mode === 'extend' ? 'Extra days' : 'Days in total';
     const note = _drawEl('draw-route-note');
@@ -3405,17 +3416,63 @@ function setDrawMode(mode) {
             ? 'Only the stretch between the two ends follows your line · campsites and other days stay'
             : mode === 'extend'
             ? 'From the end of your trip along the line · new days are added, the planned days stay'
+            : keep
+            ? `From ${d.keepPlan.from} along your trip, then along your line to ${d.keepPlan.to()}`
+              + ' · a new trip, days Auto; the current trip stays saved'
             : `Along your line · ${d.via.length} pass-through point${d.via.length === 1 ? '' : 's'}`
               + (state.currentTrip ? ' · replaces the current route' : '');
     }
+    _showDrawEnds();
     const btn = _drawEl('btn-draw-plan');
     if (btn) btn.textContent = DRAW_BUTTON_TEXT[mode];
     _drawEl('draw-error').hidden = true;
 }
 
-async function _placeName(point) {
-    const res = await apiCall('location/reverse', { lat: point.lat, lng: point.lng });
-    return (res && (res.city || res.name)) || `${point.lat.toFixed(3)}, ${point.lng.toFixed(3)}`;
+// Name of a line's end. `near`: the next point of the line (on land, usually): if the end itself
+// has no name (open water), the server names it after the town there — "near Cavallino-Treporti".
+// label: for the trip ("Cavallino-Treporti"), text: for the panel ("near Cavallino-Treporti").
+async function _placeName(point, near) {
+    const res = await apiCall('location/reverse', { lat: point.lat, lng: point.lng, near: near || null });
+    const fallback = `${point.lat.toFixed(3)}, ${point.lng.toFixed(3)}`;
+    if (!res) return { label: fallback, text: fallback };
+    if (res.near) return { label: res.near, text: res.name };
+    const name = res.city || res.name || fallback;
+    return { label: name, text: name };
+}
+
+function _keepStartOn() {
+    const d = drawState.drawn;
+    return !!(d && d.keepPlan && drawState.keepStart);
+}
+
+function setKeepStart(on) {
+    drawState.keepStart = !!on;
+    setDrawMode(drawState.mode);
+}
+
+// "New route" from a point on the saved trip: what keeping the trip's start means for this line
+// (the server does the planning: /api/plan_form with keep_trip_id; plan_form.keep_trip_start).
+function _keepStartPlan(d) {
+    const trip = state.currentTrip;
+    if (!trip || !trip.trip || !trip.trip.id || !trip.trip.origin || !trip.trip.origin.label) return null;
+    const pts = _currentRoutePoints();
+    if (!pts.length || _kmToRoute(d.start, pts) > RESHAPE_SNAP_KM) return null;
+    const dest = trip.trip.destination || {};
+    const endOnRoute = _kmToRoute(d.end, pts) <= RESHAPE_SNAP_KM;
+    const backBeforeEnd = endOnRoute && dest.lat != null
+        && _distKm({ lat: Number(dest.lat), lng: Number(dest.lng) }, d.end) > 20;
+    return {
+        from: trip.trip.origin.label,
+        to: () => (backBeforeEnd ? dest.label : (d.endText || d.endLabel || '…')),
+    };
+}
+
+function _showDrawEnds() {
+    const d = drawState.drawn;
+    if (!d) return;
+    const keep = drawState.mode === 'new' && _keepStartOn();
+    _drawEl('draw-from').textContent = keep ? d.keepPlan.from : (d.startText || d.startLabel || '…');
+    _drawEl('draw-to').textContent = keep ? d.keepPlan.to() : (d.endText || d.endLabel || '…');
 }
 
 async function _showDrawSummary() {
@@ -3425,6 +3482,10 @@ async function _showDrawSummary() {
     _drawEl('draw-error').hidden = true;
     _drawEl('draw-from').textContent = '…';
     _drawEl('draw-to').textContent = '…';
+    d.keepPlan = _keepStartPlan(d);
+    drawState.keepStart = true;                // keeping the trip's start is the default
+    const keepBtn = document.querySelector('#draw-keep [data-keep="1"]');
+    if (keepBtn && d.keepPlan) keepBtn.textContent = `From ${d.keepPlan.from}`;
     const modes = _drawModes(d);
     _drawEl('draw-mode').hidden = modes.length < 2;
     document.querySelectorAll('#draw-mode .draw-mode-btn').forEach(b => {
@@ -3437,12 +3498,14 @@ async function _showDrawSummary() {
         start.min = _isoDate(today);
         start.value = _isoDate(new Date(today.getTime() + 86400000));
     }
-    const [from, to] = await Promise.all([_placeName(d.start), _placeName(d.end)]);
+    const [from, to] = await Promise.all([
+        _placeName(d.start, d.via[0]), _placeName(d.end, d.via[d.via.length - 1])]);
     if (drawState.drawn !== d) return;   // redrawn meanwhile
-    d.startLabel = from;
-    d.endLabel = to;
-    _drawEl('draw-from').textContent = from;
-    _drawEl('draw-to').textContent = to;
+    d.startLabel = from.label;
+    d.startText = from.text;
+    d.endLabel = to.label;
+    d.endText = to.text;
+    setDrawMode(drawState.mode);         // the note names the places now
 }
 
 // "Change this part" (/api/reshape_route) or "Extend the trip" (/api/extend_route).
@@ -3523,6 +3586,12 @@ async function planDrawnRoute() {
         dest_days: parseInt(_drawEl('draw-dest-days').value, 10) || 0,
         ..._readDriveLimit('draw'),
     };
+    if (_keepStartOn()) {
+        // the server starts at the trip's origin and follows the trip to the line
+        form.keep_trip_id = state.currentTrip.trip.id;
+        form.num_days = null;
+        form.start_date = null;
+    }
     const btn = _drawEl('btn-draw-plan');
     btn.disabled = true;
     btn.textContent = 'Planning…';
@@ -3614,6 +3683,8 @@ function initDrawRoute() {
     _drawEl('btn-draw-plan').addEventListener('click', planDrawnRoute);
     document.querySelectorAll('#draw-mode .draw-mode-btn').forEach(b =>
         b.addEventListener('click', () => setDrawMode(b.dataset.mode)));
+    document.querySelectorAll('#draw-keep .draw-mode-btn').forEach(b =>
+        b.addEventListener('click', () => setKeepStart(b.dataset.keep === '1')));
 }
 
 // ── Fuel / EV charging / food stops along the route ──────────────────
