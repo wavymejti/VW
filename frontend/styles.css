@@ -4592,6 +4592,12 @@ button:active, .nav-item:active, .quick-action:active, .suggestion-tile:active {
 .tf-row { display: flex; gap: 10px; flex-wrap: wrap; }
 .tf-field { flex: 1 1 200px; display: flex; flex-direction: column; gap: 4px; font-size: 0.78rem; font-weight: 600; color: var(--vw-text-secondary); }
 .tf-field-small { flex: 1 1 130px; }
+/* Driving per day: a number and its unit (h / km) side by side; on a row of its own it stays field-sized */
+.tf-field-drive { max-width: 240px; }
+.tf-drive { display: flex; gap: 6px; }
+.tf-drive input { flex: 1 1 auto; width: 0; }
+.tf-drive select { flex: 0 0 64px; }
+@media (max-width: 480px) { .tf-field-drive { flex-basis: 100%; } }  /* room for "Auto (6 h)" */
 .tf-field input, .tf-field select, .tf-stop input, .tf-stop select {
     padding: 9px 10px;
     border: 1px solid var(--vw-border);

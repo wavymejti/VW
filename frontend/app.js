@@ -2954,6 +2954,7 @@ async function submitTripForm(e) {
         destination,
         start_date: document.getElementById('tf-start').value || null,
         num_days: document.getElementById('tf-days').value || null,
+        ..._readDriveLimit('tf'),
     };
     if (mode !== 'direct') form.stops = _readStops('tf-stops');
     if (mode === 'turnaround') {
@@ -3371,6 +3372,28 @@ async function changeTripWithLine(mode) {
     if (window.snifferAVW) window.snifferAVW.say(text, { mood: 'happy', reaction: 'ears_up' });
 }
 
+// "Driving per day" (start form and the drawn-route panel): a number + h / km; empty = Auto (6 h).
+// The server checks the range (plan_form.py: 1-12 h, 50-1000 km) and says what is wrong.
+function _readDriveLimit(prefix) {
+    const input = document.getElementById(`${prefix}-drive`);
+    const unit = document.getElementById(`${prefix}-drive-unit`);
+    if (!input || !unit || !input.value.trim()) return {};
+    return { drive_limit: input.value.trim(), drive_unit: unit.value };
+}
+
+function _initDriveLimit(prefix) {
+    const input = document.getElementById(`${prefix}-drive`);
+    const unit = document.getElementById(`${prefix}-drive-unit`);
+    if (!input || !unit) return;
+    unit.addEventListener('change', () => {
+        const km = unit.value === 'km';
+        input.min = km ? '50' : '1';
+        input.max = km ? '1000' : '12';
+        input.step = km ? '10' : '0.5';
+    });
+}
+document.addEventListener('DOMContentLoaded', () => { _initDriveLimit('tf'); _initDriveLimit('draw'); });
+
 async function planDrawnRoute() {
     const d = drawState.drawn;
     if (!d || state.isTyping) return;
@@ -3383,6 +3406,7 @@ async function planDrawnRoute() {
         start_date: _drawEl('draw-start').value || null,
         num_days: _drawEl('draw-days').value || null,
         dest_days: parseInt(_drawEl('draw-dest-days').value, 10) || 0,
+        ..._readDriveLimit('draw'),
     };
     const btn = _drawEl('btn-draw-plan');
     btn.disabled = true;
