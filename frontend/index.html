@@ -365,10 +365,11 @@
                 <div class="legend-item"><span class="legend-line" style="background:#001E50"></span> <span data-i18n="legend_outbound_route">Trasa dojazdowa</span></div>
                 <div class="legend-item"><span class="legend-line" style="background:#E65100"></span> <span data-i18n="legend_return_route">Trasa powrotna</span></div>
                 <div class="legend-item"><span class="legend-stage-dot">D1</span> <span data-i18n="legend_day_stages">Etapy dni (D1, D2...)</span></div>
-                <div class="legend-item"><span class="legend-dot" style="background:#00875A"></span> <span data-i18n="legend_camping">Kemping</span></div>
-                <div class="legend-item"><span class="legend-dot" style="background:#F9A825"></span> <span data-i18n="legend_attraction">⭐ Atrakcja</span></div>
-                <div class="legend-item"><span class="legend-dot" style="background:#001E50"></span> <span>📍 Place on the route</span></div>
-                <div class="legend-item"><span class="legend-dot" style="background:#C62828"></span> <span data-i18n="legend_photo">Zdjęcie</span></div>
+                <!-- Map layer toggles (app.js: initMapLegendToggles). Highlights are off until clicked. -->
+                <button type="button" class="legend-item legend-toggle" data-layer="campsite" aria-pressed="true"><span class="legend-dot" style="background:#00875A"></span> <span data-i18n="legend_camping">Kemping</span></button>
+                <button type="button" class="legend-item legend-toggle" data-layer="highlight" aria-pressed="false"><span class="legend-dot" style="background:#F9A825"></span> <span data-i18n="legend_attraction">⭐ Atrakcja</span></button>
+                <button type="button" class="legend-item legend-toggle" data-layer="place" aria-pressed="true"><span class="legend-dot" style="background:#001E50"></span> <span data-i18n="legend_route_place">📍 Punkt na trasie</span></button>
+                <button type="button" class="legend-item legend-toggle" data-layer="photo" aria-pressed="true"><span class="legend-dot" style="background:#C62828"></span> <span data-i18n="legend_photo">Zdjęcie</span></button>
             </div>
 
             <!-- Fuel / charging / food stops panel -->

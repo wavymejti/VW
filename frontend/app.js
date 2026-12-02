@@ -18,8 +18,13 @@ const state = {
     userLocation: null,          // { lat, lng, name, city, country, address }
     locationLoading: false,      // Geolocation query in progress
     campingMarkers: [],          // Camping location markers
-    attractionMarkers: [],       // POI attraction markers (separate layer)
-    attractionsVisible: true,    // Whether the attractions layer is shown
+    attractionMarkers: [],       // Suggested highlights from /api/attractions (layer 'highlight')
+    routePlaceMarkers: [],       // Places the user saved on the route (layer 'place'), never hidden with highlights
+    attractionsVisible: false,   // Highlights layer shown? Off until the user asks (legend / Highlights / Top 8)
+    // Map legend toggles, per page session. 'highlight' mirrors attractionsVisible.
+    mapLayers: { highlight: false, campsite: true, place: true, photo: true },
+    highlightsLoadedFor: null,   // trip id whose suggestions are on the map (null: not fetched yet)
+    highlightsLoading: null,     // in-flight load promise, so double clicks don't fetch twice
     top5Attractions: [],         // Current Top 8 POIs on route
     allSortedAttractions: [],    // Full sorted list of all POIs on route
     rawAttractionsList: [],      // Raw unsorted list of POIs
@@ -252,8 +257,10 @@ function initGoogleMap() {
 
     const btnTopAttrs = document.getElementById('btn-top-attractions');
     if (btnTopAttrs) {
-        btnTopAttrs.addEventListener('click', openTop5AttractionsModal);
+        btnTopAttrs.addEventListener('click', openTopHighlights);
     }
+
+    initMapLegendToggles();
 
     const closeTopBtn = document.getElementById('top-attractions-close');
     if (closeTopBtn) {
@@ -302,6 +309,7 @@ function clearMapOverlays() {
     }
     // Also clear attraction markers when the full route is redrawn
     clearAttractionMarkers();
+    clearRoutePlaceMarkers();
 }
 
 function clearCampingMarkers() {
@@ -309,26 +317,122 @@ function clearCampingMarkers() {
     state.campingMarkers = [];
 }
 
+// Suggested highlights only; the user's saved places (routePlaceMarkers) stay.
 function clearAttractionMarkers() {
     state.attractionMarkers.forEach(m => m.setMap(null));
     state.attractionMarkers = [];
+    state.highlightsLoadedFor = null;
     const badge = document.getElementById('attractions-count-badge');
     if (badge) badge.style.display = 'none';
-    const btn = document.getElementById('btn-toggle-attractions');
-    if (btn) btn.classList.remove('active');
 }
+
+function clearRoutePlaceMarkers() {
+    state.routePlaceMarkers.forEach(m => m.setMap(null));
+    state.routePlaceMarkers = [];
+}
+
+// ── Map layers (legend toggles) ──────────────────────────────
+// Each toggleable marker carries marker._layer: 'highlight' | 'campsite' | 'place' | 'photo'.
+// Start/End, route lines and D1.. day markers have no _layer and always show.
+function isMapLayerVisible(layer) {
+    return !layer || state.mapLayers[layer] !== false;
+}
+
+function _mapForLayer(layer) {
+    return isMapLayerVisible(layer) ? state.map : null;
+}
+
+function _layeredMarkers() {
+    return [].concat(state.markers, state.attractionMarkers, state.routePlaceMarkers, state.campingMarkers);
+}
+
+function setMapLayerVisible(layer, visible) {
+    if (!(layer in state.mapLayers)) return;
+    visible = !!visible;
+    state.mapLayers[layer] = visible;
+    if (layer === 'highlight') state.attractionsVisible = visible;
+    _layeredMarkers().forEach(m => {
+        if (m && m._layer === layer && m.setMap) m.setMap(visible ? state.map : null);
+    });
+    syncMapLayerControls();
+}
+window.setMapLayerVisible = setMapLayerVisible;
+
+function syncMapLayerControls() {
+    document.querySelectorAll('#map-legend .legend-toggle[data-layer]').forEach(el => {
+        el.setAttribute('aria-pressed', isMapLayerVisible(el.dataset.layer) ? 'true' : 'false');
+    });
+    const btn = document.getElementById('btn-toggle-attractions');
+    if (btn) btn.classList.toggle('active', !!state.mapLayers.highlight);
+}
+
+// Fetch suggestions for the current trip once (Google Places costs money), then reuse them.
+async function ensureHighlightsLoaded() {
+    const tripId = state.currentTrip && state.currentTrip.trip && state.currentTrip.trip.id;
+    if (!tripId) return false;
+    if (state.highlightsLoadedFor === tripId) return true;
+    if (!state.highlightsLoading) {
+        state.highlightsLoading = loadAttractionsOnMap(tripId)
+            .finally(() => { state.highlightsLoading = null; });
+    }
+    await state.highlightsLoading;
+    return state.highlightsLoadedFor === tripId;
+}
+
+// Show / hide suggested highlights. Turning them on loads them the first time.
+async function setHighlightsVisible(visible) {
+    if (visible) {
+        setMapLayerVisible('highlight', true);   // pressed at once; markers appear when loaded
+        await ensureHighlightsLoaded();
+        // the user may have switched it off again while loading
+        setMapLayerVisible('highlight', state.mapLayers.highlight);
+    } else {
+        setMapLayerVisible('highlight', false);
+    }
+}
+window.setHighlightsVisible = setHighlightsVisible;
+
+async function toggleMapLegendLayer(layer) {
+    if (layer === 'highlight') {
+        await setHighlightsVisible(!state.mapLayers.highlight);   // no Top 8 modal from the legend
+    } else {
+        setMapLayerVisible(layer, !isMapLayerVisible(layer));
+    }
+}
+window.toggleMapLegendLayer = toggleMapLegendLayer;
+
+function initMapLegendToggles() {
+    document.querySelectorAll('#map-legend .legend-toggle[data-layer]').forEach(el => {
+        el.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleMapLegendLayer(el.dataset.layer);
+        });
+    });
+    syncMapLayerControls();
+}
+
+// Top 8 button: load the suggestions if needed and open the list; the map layer stays as it is.
+async function openTopHighlights() {
+    await ensureHighlightsLoaded();
+    openTop5AttractionsModal();
+}
+window.openTopHighlights = openTopHighlights;
 
 function addMarker(lat, lng, title, icon, label, photoUrl = null, photoId = null, isDraggable = true, placeId = null) {
     if (!state.map) return null;
+    // Night campsites belong to the legend's Campsite layer; Start / End ('A' / 'B') always show
+    const layer = label === '🏕️' ? 'campsite' : null;
     const marker = new google.maps.Marker({
         position: { lat, lng },
-        map: state.map,
+        map: _mapForLayer(layer),
         title: title,
         label: label || undefined,
         draggable: isDraggable,
         icon: icon ? { url: icon, scaledSize: new google.maps.Size(32, 32) } : undefined,
         animation: google.maps.Animation.DROP,
     });
+    if (layer) marker._layer = layer;
 
     let displayPhotoUrl = photoUrl;
     if (displayPhotoUrl && displayPhotoUrl.includes('/.tmp/uploads/')) {
@@ -753,30 +857,21 @@ function displayTripOnMap(tripData) {
         state.allSortedAttractions = sortAttractionsList(savedAttractions, state.topSortMode || 'reviews');
         state.top5Offset = 0;
         state.top5Attractions = state.allSortedAttractions.slice(0, 8);
-        state.attractionsVisible = true;
 
+        // The user's own places: legend "Place on the route", not the suggestions layer
         savedAttractions.forEach((attrObj, i) => {
-            const marker = _createAttractionMarker(attrObj, (attrObj.day_number || 1) - 1, i);
+            const marker = _createAttractionMarker(attrObj, (attrObj.day_number || 1) - 1, i, 'place');
             if (marker) {
                 marker._attrData = attrObj;
-                state.attractionMarkers.push(marker);
+                state.routePlaceMarkers.push(marker);
             }
         });
-
-        const badge = document.getElementById('attractions-count-badge');
-        if (badge) {
-            badge.textContent = savedAttractions.length;
-            badge.style.display = 'inline-flex';
-        }
-        const btnTop = document.getElementById('btn-top-attractions');
-        if (btnTop) {
-            btnTop.style.display = 'inline-flex';
-        }
-        const btnToggle = document.getElementById('btn-toggle-attractions');
-        if (btnToggle) {
-            btnToggle.classList.add('active');
-        }
     }
+    // Suggestions are not fetched yet, so their count is unknown: keep Top 8 reachable (it loads
+    // them on click); a load that finds nothing hides it again.
+    const btnTopAttrs = document.getElementById('btn-top-attractions');
+    if (btnTopAttrs && trip && trip.id) btnTopAttrs.style.display = 'inline-flex';
+    syncMapLayerControls();
 
     if (daily_schedules && daily_schedules.length > 0) {
         drawDailyRoutes(daily_schedules);
@@ -936,11 +1031,14 @@ function displayTripOnMap(tripData) {
 
     fitMapToTrip();
 
-    // Auto-load attractions after route is displayed (with slight delay
-    // so the map animation completes first)
+    // Suggested highlights are fetched only on request (legend / Highlights / Top 8): each load
+    // calls Google Places. If the user already has them switched on, follow the redrawn route.
     const tripId = trip && trip.id;
-    if (tripId) {
-        setTimeout(() => loadAttractionsOnMap(tripId), 2500);
+    if (tripId && state.mapLayers.highlight) {
+        setTimeout(() => {
+            const shown = state.currentTrip && state.currentTrip.trip && state.currentTrip.trip.id;
+            if (shown === tripId && state.mapLayers.highlight) ensureHighlightsLoaded();
+        }, 2500);
     }
 }
 
@@ -974,7 +1072,7 @@ async function loadCampingsOnMap() {
             if (window.google && window.google.maps && window.google.maps.Marker) {
                 marker = new google.maps.Marker({
                     position: { lat: camp.lat, lng: camp.lng },
-                    map: state.map || null,
+                    map: _mapForLayer('campsite') || null,
                     title: camp.name,
                     icon: (window.google && window.google.maps && window.google.maps.SymbolPath && window.google.maps.SymbolPath.CIRCLE) ? { path: window.google.maps.SymbolPath.CIRCLE, fillColor: '#00875A', fillOpacity: 0.9, strokeColor: '#FFFFFF', strokeWeight: 2, scale: 8 } : undefined,
                 });
@@ -1013,6 +1111,7 @@ async function loadCampingsOnMap() {
                 const infoWindow = new google.maps.InfoWindow({ content: infoWindowContent });
                 if (marker.addListener) marker.addListener('click', () => openSingleInfoWindow(infoWindow, marker));
             }
+            marker._layer = 'campsite';
             state.campingMarkers.push(marker);
         });
     }
@@ -1067,30 +1166,11 @@ window.sortAttractionsList = sortAttractionsList;
  * If not yet loaded, trigger loadAttractionsOnMap.
  */
 async function toggleAttractionsOnMap() {
-    const btn = document.getElementById('btn-toggle-attractions');
-
-    if (state.attractionMarkers && state.attractionMarkers.length > 0) {
-        // Toggle visibility without removing markers from memory
-        state.attractionsVisible = !state.attractionsVisible;
-        state.attractionMarkers.forEach(m => m.setMap(state.attractionsVisible ? state.map : null));
-        if (btn) btn.classList.toggle('active', state.attractionsVisible);
-
-        // Open Top 5 modal when turning layer ON
-        if (state.attractionsVisible && state.top5Attractions && state.top5Attractions.length > 0) {
-            openTop5AttractionsModal();
-        }
-    } else {
-        // No markers loaded yet — trigger a fresh load for the current trip
-        const tripId = state.currentTrip && state.currentTrip.trip && state.currentTrip.trip.id;
-        if (tripId) {
-            await loadAttractionsOnMap(tripId);
-            if (btn && state.attractionMarkers.length > 0) btn.classList.add('active');
-
-            // Open Top 5 modal automatically!
-            if (state.top5Attractions && state.top5Attractions.length > 0) {
-                openTop5AttractionsModal();
-            }
-        }
+    // Same state as the legend's Highlight item; the button also opens Top 8 when turning on
+    const turnOn = !state.mapLayers.highlight;
+    await setHighlightsVisible(turnOn);
+    if (turnOn && state.mapLayers.highlight && state.top5Attractions && state.top5Attractions.length > 0) {
+        openTop5AttractionsModal();
     }
 }
 window.toggleAttractionsOnMap = toggleAttractionsOnMap;
@@ -1127,6 +1207,10 @@ async function loadAttractionsOnMap(tripId, preferences = null) {
 
         const response = await fetch(url);
         const data = await response.json();
+
+        // Another trip was opened while this one loaded: don't draw its suggestions there
+        const shownTripId = state.currentTrip && state.currentTrip.trip && state.currentTrip.trip.id;
+        if (shownTripId !== tripId) return;
 
         if (data.status !== 'success' || !data.attractions_by_day) {
             console.warn('[Attractions] No attractions returned:', data.message);
@@ -1177,22 +1261,24 @@ async function loadAttractionsOnMap(tripId, preferences = null) {
             });
         }
 
-        // Render markers for all attractions
+        // Render suggestion markers. Places already saved on the route have their own markers
+        // (routePlaceMarkers, layer 'place'), so they are listed in Top 8 but not drawn twice.
         clearAttractionMarkers();
         allAttrs.forEach((attrObj, idx) => {
-            const marker = _createAttractionMarker(attrObj, (attrObj.day_number || 1) - 1, idx);
+            if (_isSavedRoutePlace(attrObj)) return;
+            const marker = _createAttractionMarker(attrObj, (attrObj.day_number || 1) - 1, idx, 'highlight');
             if (marker) {
                 marker._attrData = attrObj;
                 state.attractionMarkers.push(marker);
                 totalCount++;
             }
         });
+        state.highlightsLoadedFor = tripId;
 
         state.rawAttractionsList = allAttrs;
         state.allSortedAttractions = sortAttractionsList(allAttrs, state.topSortMode || 'reviews');
         state.top5Offset = 0;
         state.top5Attractions = state.allSortedAttractions.slice(0, 8);
-        state.attractionsVisible = true;
 
         // Update badge
         const badge = document.getElementById('attractions-count-badge');
@@ -1207,7 +1293,7 @@ async function loadAttractionsOnMap(tripId, preferences = null) {
             btnTop.style.display = allAttrs.length > 0 ? 'inline-flex' : 'none';
         }
 
-        if (btn) btn.classList.toggle('active', totalCount > 0);
+        syncMapLayerControls();
 
         console.log(`[Attractions] Loaded ${totalCount} attractions. Full list sorted:`, allAttrs.length);
 
@@ -1338,19 +1424,16 @@ function focusAttractionOnMap(lat, lng, name) {
     state.map.panTo({ lat, lng });
     state.map.setZoom(14);
 
-    if (!state.attractionsVisible) {
-        state.attractionsVisible = true;
-        state.attractionMarkers.forEach(m => m.setMap(state.map));
-        const btn = document.getElementById('btn-toggle-attractions');
-        if (btn) btn.classList.add('active');
-    }
-
-    const matchMarker = state.attractionMarkers.find(m => {
+    // A Top 8 item can be a suggestion or a saved place: show that marker's layer
+    const matchMarker = [].concat(state.attractionMarkers, state.routePlaceMarkers).find(m => {
         const pos = m.getPosition();
         return pos && Math.abs(pos.lat() - lat) < 0.001 && Math.abs(pos.lng() - lng) < 0.001;
     });
 
     if (matchMarker) {
+        if (matchMarker._layer && !isMapLayerVisible(matchMarker._layer)) {
+            setMapLayerVisible(matchMarker._layer, true);
+        }
         google.maps.event.trigger(matchMarker, 'click');
     }
 }
@@ -1381,6 +1464,18 @@ function isAttractionInRoute(attr, dayNumber) {
     return state.currentTrip.daily_schedules.some(d => (d.waypoints || []).some(checkWaypoint));
 }
 window.isAttractionInRoute = isAttractionInRoute;
+
+// Is this attraction one of the places saved on the trip (drawn by routePlaceMarkers)?
+function _isSavedRoutePlace(attr) {
+    if (!attr) return false;
+    if (attr.is_in_route === true) return true;
+    const days = (state.currentTrip && state.currentTrip.daily_schedules) || [];
+    const name = (attr.name || '').trim().toLowerCase();
+    return days.some(d => (d.waypoints || []).some(wp =>
+        (wp.type === 'attraction' || wp.type === 'waypoint') && (
+            (attr.place_id && wp.place_id && wp.place_id === attr.place_id) ||
+            (name && wp.label && wp.label.trim().toLowerCase() === name))));
+}
 
 window._attractionsCache = window._attractionsCache || {};
 function addAttractionToRouteFromCache(attrKey) {
@@ -1464,7 +1559,7 @@ window.addAttractionToRoute = addAttractionToRoute;
  * @param {number} seqIdx - Position within the day (for staggered animation).
  * @returns {google.maps.Marker|null}
  */
-function _createAttractionMarker(attr, dayIdx, seqIdx) {
+function _createAttractionMarker(attr, dayIdx, seqIdx, layer = 'highlight') {
     if (!state.map || !attr.lat || !attr.lng) return null;
     if (!window.google || !window.google.maps) return null;
 
@@ -1496,7 +1591,7 @@ function _createAttractionMarker(attr, dayIdx, seqIdx) {
 
     const marker = new google.maps.Marker({
         position: { lat: attr.lat, lng: attr.lng },
-        map: state.map,
+        map: _mapForLayer(layer),
         title: name,
         icon: {
             url: iconDataUrl,
@@ -1506,6 +1601,7 @@ function _createAttractionMarker(attr, dayIdx, seqIdx) {
         animation: google.maps.Animation.DROP,
         zIndex: 10 + dayIdx * 10 + seqIdx,
     });
+    marker._layer = layer;
 
     const isAdded = isAttractionInRoute(attr, attr.day_number);
     const addBtnText = isAdded ? (window.t ? window.t('added_to_route_btn') : '✓ Dodano do drogi') : (window.t ? window.t('add_to_route_btn') : '➕ Dodaj do drogi');
@@ -2469,7 +2565,7 @@ function _createPhotoMarker(photo, index = 0, totalAtSameCoord = 1) {
 
     const marker = new google.maps.Marker({
         position: { lat, lng },
-        map: state.map,
+        map: _mapForLayer('photo'),
         title: fname,
         draggable: true,
         icon: {
@@ -2480,6 +2576,7 @@ function _createPhotoMarker(photo, index = 0, totalAtSameCoord = 1) {
         animation: google.maps.Animation.DROP,
         zIndex: 1000 + (index || 0),
     });
+    marker._layer = 'photo';
 
     // Asynchronously render custom thumbnail pin on canvas
     if (targetImgUrl) {
