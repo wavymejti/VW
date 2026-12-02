@@ -28,6 +28,10 @@ KM_PER_DRIVING_DAY = 450  # with ~1.25 road factor on straight lines: about 5-6 
 ROAD_FACTOR = 1.25
 DEFAULT_DRIVE_HOURS = 6.0  # plan_route's max_daily_drive_hours default
 KM_PER_DRIVING_HOUR = KM_PER_DRIVING_DAY / DEFAULT_DRIVE_HOURS  # 75: cautious, motorways are faster
+# A drawn line often keeps off motorways: logs/chat.jsonl 1 Dec (Środa Wlkp. -> Cornellà, 20 via
+# points) took 41.2 h for 2434 km by this estimate (1947 km of straight lines x 1.25) = 59 km/h,
+# so "Auto" gave 6 days where 7 were needed.
+KM_PER_DRIVING_HOUR_DRAWN = 60
 DRIVE_HOURS_RANGE = (1, 12)
 DRIVE_KM_RANGE = (50, 1000)
 
@@ -118,10 +122,11 @@ def _drive_limit(form):
     return None, int(round(value))
 
 
-def _km_per_driving_day(max_hours=None, max_km=None):
+def _km_per_driving_day(max_hours=None, max_km=None, drawn=False):
     if max_km:
         return max_km
-    return (max_hours or DEFAULT_DRIVE_HOURS) * KM_PER_DRIVING_HOUR
+    pace = KM_PER_DRIVING_HOUR_DRAWN if drawn else KM_PER_DRIVING_HOUR
+    return (max_hours or DEFAULT_DRIVE_HOURS) * pace
 
 
 def estimate_days(origin, destination, stops, round_trip, dest_days=0, dest_overnight=False,
@@ -130,14 +135,15 @@ def estimate_days(origin, destination, stops, round_trip, dest_days=0, dest_over
     A sensible trip length when the form leaves it empty: driving days from the straight-line
     distance (x road factor), at least one per night on the way, plus the stay days.
     Needs coordinates; without them the planner geocodes and we guess from the stops alone.
-    A daily limit (`max_hours` at a cautious 75 km/h, or `max_km`) sets the km per driving day.
+    A daily limit (`max_hours` at a cautious 75 km/h, or `max_km`) sets the km per driving day;
+    along a drawn line (`via_points`) 60 km/h.
     """
     out = [s for s in stops if s["leg"] != "back"]
     back = [s for s in stops if s["leg"] == "back"]
     path = [origin] + out + list(via_points or []) + [destination] + (back + [origin] if round_trip else [])
     if all("lat" in p for p in path):
         km = sum(_km(a, b) for a, b in zip(path, path[1:])) * ROAD_FACTOR
-        driving = max(1, math.ceil(km / _km_per_driving_day(max_hours, max_km)))
+        driving = max(1, math.ceil(km / _km_per_driving_day(max_hours, max_km, drawn=bool(via_points))))
     else:
         driving = 2 if round_trip else 1
     nights_on_way = sum(1 for s in stops if s["nights"] >= 1) + (1 if round_trip and dest_overnight else 0)

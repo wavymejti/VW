@@ -763,10 +763,11 @@ def _process_response(session, response, trip_id):
     return _finish_after_tools(session, tool_calls, trip_id)
 
 
-def _finish_after_tools(session, tool_calls, trip_id):
+def _finish_after_tools(session, tool_calls, trip_id, allow_more_tools=True):
     """
     After tools ran: ask the model again (running further tool calls, up to
     MAX_TOOL_ROUNDS), store and return its reply with the tool results.
+    allow_more_tools=False: the model only answers in text (tool_choice "none").
     """
     lang = (session or {}).get("lang", "pl")
     # Get final text response from OpenAI
@@ -780,11 +781,11 @@ def _finish_after_tools(session, tool_calls, trip_id):
         final_message = None
         for round_no in range(1, MAX_TOOL_ROUNDS + 1):
             final_kwargs["messages"] = _sanitize_messages_for_openai(_with_injections(session))
-            if round_no == MAX_TOOL_ROUNDS:
+            if round_no == MAX_TOOL_ROUNDS or not allow_more_tools:
                 final_kwargs["tool_choice"] = "none"  # last round: text only
             final_response = session["client"].chat.completions.create(**final_kwargs)
             final_message = final_response.choices[0].message
-            if not final_message.tool_calls or round_no == MAX_TOOL_ROUNDS:
+            if not final_message.tool_calls or round_no == MAX_TOOL_ROUNDS or not allow_more_tools:
                 break
             session["history"].append(final_message.model_dump(exclude_unset=True))
             for tc in final_message.tool_calls:
@@ -1147,7 +1148,12 @@ def send_form(session, form, user_location=None):
         })
         tool_calls = []
         _run_tool(session, call, tool_calls)
-        result = _finish_after_tools(session, tool_calls, session.get("active_trip_id"))
+        # A drawn route that failed: the model only explains (logs/chat.jsonl 1 Dec: it called
+        # plan_route again without the drawing and the user got a different route, silently).
+        drawn_failed = ((form or {}).get("mode") == "drawn"
+                        and (tool_calls[-1].get("result") or {}).get("status") == "error")
+        result = _finish_after_tools(session, tool_calls, session.get("active_trip_id"),
+                                     allow_more_tools=not drawn_failed)
     except Exception as e:
         import traceback
         traceback.print_exc()
