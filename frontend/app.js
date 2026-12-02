@@ -3177,32 +3177,9 @@ function strokeLength(points) {
     return total;
 }
 
-// Evenly spaced points along the simplified line (by length), without the two ends.
-function samplePassThrough(points, count) {
-    if (count <= 0 || points.length < 2) return [];
-    const total = strokeLength(points);
-    const out = [];
-    let seg = 1, walked = 0;
-    for (let k = 1; k <= count; k++) {
-        const target = total * k / (count + 1);
-        while (seg < points.length) {
-            const [x0, y0] = points[seg - 1];
-            const [x1, y1] = points[seg];
-            const l = Math.hypot(x1 - x0, y1 - y0);
-            if (walked + l >= target) {
-                const f = l ? (target - walked) / l : 0;
-                out.push([x0 + (x1 - x0) * f, y0 + (y1 - y0) * f]);
-                break;
-            }
-            walked += l;
-            seg++;
-        }
-    }
-    return out;
-}
-
-// Points along the drawn line (as lat/lng, finger wobble included) every VIA_STEP_KM km,
-// without the two ends; the step grows on long lines so there are at most MAX_DRAWN_VIA.
+// Points along the drawn line (as lat/lng; the simplified line, so without the finger's wobble)
+// every VIA_STEP_KM km, without the two ends; the step grows on long lines so there are at most
+// MAX_DRAWN_VIA.
 function passThroughByKm(line) {
     if (line.length < 2) return [];
     const cum = [0];
@@ -3236,6 +3213,34 @@ function _clearDrawnLine() {
     drawState.drawn = null;
 }
 
+// Width (km) of the map on screen; null when the map can't tell.
+function _mapWidthKm() {
+    const b = state.map && typeof state.map.getBounds === 'function' ? state.map.getBounds() : null;
+    if (!b) return null;
+    const ne = b.getNorthEast(), sw = b.getSouthWest();
+    const lat = (ne.lat() + sw.lat()) / 2;
+    let dLng = ne.lng() - sw.lng();
+    if (dLng < 0) dLng += 360;                      // across the antimeridian
+    return dLng * 111.32 * Math.cos(lat * Math.PI / 180);
+}
+// Wider than this, a finger covers several km: a hint to zoom in first.
+const DRAW_ZOOM_HINT_KM = 600;
+const DRAW_START_HINT = '✏️ Draw your route with one finger, from the start to the destination.';
+
+// Before the first touch: the start hint, plus "zoom in" on a wide map, and the +/− buttons
+// (the drawing layer covers Google's own zoom control).
+function _showDrawStartHint() {
+    const wide = (_mapWidthKm() || 0) > DRAW_ZOOM_HINT_KM;
+    _setDrawHint(DRAW_START_HINT + (wide ? ' Zoom in for a more precise route.' : ''));
+    const zoom = _drawEl('draw-zoom');
+    if (zoom) zoom.hidden = false;
+}
+
+function _drawZoom(step) {
+    if (!state.map) return;
+    state.map.setZoom((state.map.getZoom() || 6) + step);
+}
+
 function startDrawing() {
     if (!state.mapInitialized) initGoogleMap();
     if (!state.map || !(window.google && google.maps)) {
@@ -3252,7 +3257,14 @@ function startDrawing() {
     _drawEl('btn-draw-route').classList.add('active');
     const reviewBar = _drawEl('campsite-review-bar');
     if (reviewBar) reviewBar.hidden = true;
-    _setDrawHint('✏️ Draw your route with one finger, from the start to the destination.');
+    _showDrawStartHint();
+    if (!drawState.zoomListener && google.maps.event && google.maps.event.addListener) {
+        // the "zoom in" hint follows the +/− buttons until the first touch
+        drawState.zoomListener = google.maps.event.addListener(state.map, 'idle', () => {
+            if (drawState.active && !drawState.drawn && drawState.pointerId === null
+                    && !_drawEl('draw-zoom').hidden) _showDrawStartHint();
+        });
+    }
 }
 
 function stopDrawing() {
@@ -3263,6 +3275,7 @@ function stopDrawing() {
     _drawEl('draw-layer').hidden = true;
     _drawEl('draw-route-panel').hidden = true;
     _drawEl('btn-draw-route').classList.remove('active');
+    if (drawState.zoomListener) { drawState.zoomListener.remove(); drawState.zoomListener = null; }
 }
 
 function _onDrawDown(e) {
@@ -3277,6 +3290,8 @@ function _onDrawDown(e) {
     }
     _clearDrawnLine();
     _drawEl('draw-route-summary').hidden = true;
+    const zoom = _drawEl('draw-zoom');
+    if (zoom) zoom.hidden = true;                    // zooming ends with the first touch
     drawState.pointerId = e.pointerId;
     e.currentTarget.setPointerCapture(e.pointerId);
     const rect = e.currentTarget.getBoundingClientRect();
@@ -3314,10 +3329,12 @@ async function _onDrawUp(e) {
     const toLL = pts => pts.map(p => _pxToLatLng(...p)).filter(Boolean);
     const [start] = toLL([px[0]]);
     const [end] = toLL([px[px.length - 1]]);
-    const via = passThroughByKm(toLL(px));
+    const shown = toLL(simple);
+    // The pass-through points come from the simplified line, the one shown on the map: what the
+    // user sees is what the planner follows (RDP 3 px keeps the shape; see _onDrawUp notes).
+    const via = passThroughByKm(shown);
     if (!start || !end) return;
-    // Show the simplified line: that's what the planner follows.
-    drawState.line.setPath(toLL(simple).map(p => new google.maps.LatLng(p.lat, p.lng)));
+    drawState.line.setPath(shown.map(p => new google.maps.LatLng(p.lat, p.lng)));
     drawState.drawn = { start, end, via, startLabel: null, endLabel: null };
     await _showDrawSummary();
 }
@@ -3453,8 +3470,8 @@ async function changeTripWithLine(mode) {
         const err = _drawEl('draw-error');
         err.textContent = result.message || 'The route could not be changed.';
         err.hidden = false;
-        if (['not_saved', 'off_route', 'off_end'].includes(result.code)) {
-            // Offer the whole route along the line instead.
+        if (['not_saved', 'off_route', 'off_end', 'skips_nights'].includes(result.code)) {
+            // Offer the whole route along the line instead; the line stays on the map.
             _drawEl('draw-mode').hidden = true;
             setDrawMode('new');
             err.hidden = false;
@@ -3464,6 +3481,7 @@ async function changeTripWithLine(mode) {
     stopDrawing();
     state.currentTrip = result.trip_data;
     displayTripOnMap(result.trip_data);
+    showRouteWarnings(result.warnings);
     const text = [result.message, ...(result.warnings || [])].join(' ');
     addMessage('assistant', text);
     if (window.snifferAVW) window.snifferAVW.say(text, { mood: 'happy', reaction: 'ears_up' });
@@ -3514,16 +3532,55 @@ async function planDrawnRoute() {
     showTyping(false);
     btn.disabled = false;
     btn.textContent = 'Plan this route';
-    if (result.status === 'error' && !(result.tool_calls && result.tool_calls.length)) {
+    const planned = _drawnRoutePlanned(result);
+    if (!planned) {
+        // Keep the line and the panel: the user can change the days, redraw or try again.
         const err = _drawEl('draw-error');
-        err.textContent = result.text || result.message || 'The route could not be planned.';
+        err.textContent = _drawnPlanError(result);
         err.hidden = false;
+        if (result.status !== 'error' || (result.tool_calls && result.tool_calls.length)) {
+            // the chat still gets the exchange (Sniffer's explanation or question)
+            addMessage('user', result.summary || `${form.origin.label} → ${form.destination.label}`);
+            handleChatResult(result);
+        }
         return;
     }
     stopDrawing();
     addMessage('user', result.summary || `${form.origin.label} → ${form.destination.label}`);
     handleChatResult(result);
+    showRouteWarnings(planned.warnings);
 }
+
+// The plan_route call that planned the drawn route, or null when none succeeded.
+function _drawnRoutePlanned(result) {
+    const calls = (result && result.tool_calls) || [];
+    const ok = calls.find(tc => tc && tc.function_name === 'plan_route'
+        && tc.result && tc.result.status === 'success');
+    return ok ? ok.result : null;
+}
+
+function _drawnPlanError(result) {
+    const calls = (result && result.tool_calls) || [];
+    const failed = calls.find(tc => tc && tc.function_name === 'plan_route' && tc.result
+        && tc.result.status !== 'success');
+    if (failed && failed.result.message) return failed.result.message;
+    if (result.status === 'error') return result.text || result.message || 'The route could not be planned.';
+    return 'The route was not planned along this line — see Sniffer\'s reply in the chat.';
+}
+
+// Warnings of a map edit (long days, skipped points) in a bar over the map: the chat panel is
+// usually closed while the user looks at the map.
+function showRouteWarnings(warnings) {
+    const bar = _drawEl('route-warning-bar');
+    if (!bar) return;
+    const list = (warnings || []).filter(Boolean);
+    if (!list.length) { bar.hidden = true; return; }
+    _drawEl('route-warning-text').textContent = '⚠️ ' + list.join(' ');
+    const close = _drawEl('btn-dismiss-route-warning');
+    if (close) close.onclick = () => { bar.hidden = true; };
+    bar.hidden = false;
+}
+window.showRouteWarnings = showRouteWarnings;
 
 function initDrawRoute() {
     const btn = _drawEl('btn-draw-route');
@@ -3550,8 +3607,10 @@ function initDrawRoute() {
     _drawEl('btn-draw-redo').addEventListener('click', () => {
         _clearDrawnLine();
         _drawEl('draw-route-summary').hidden = true;
-        _setDrawHint('✏️ Draw your route with one finger, from the start to the destination.');
+        _showDrawStartHint();
     });
+    document.querySelectorAll('#draw-zoom [data-zoom]').forEach(b =>
+        b.addEventListener('click', () => _drawZoom(Number(b.dataset.zoom))));
     _drawEl('btn-draw-plan').addEventListener('click', planDrawnRoute);
     document.querySelectorAll('#draw-mode .draw-mode-btn').forEach(b =>
         b.addEventListener('click', () => setDrawMode(b.dataset.mode)));

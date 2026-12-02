@@ -6,6 +6,7 @@ and system prompt context formatting for conversational AI location awareness.
 """
 
 import logging
+import re
 from typing import Any, Dict, Optional, Tuple
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,21 @@ def sanitize_coordinates(lat: Any, lng: Any) -> Optional[Tuple[float, float]]:
         return round(f_lat, 6), round(f_lng, 6)
     except (TypeError, ValueError):
         return None
+
+
+# A raw Plus Code ("8FQJ7GQ6+54", "7GQ6+54 Venice, Italy") is what Google returns for open
+# water or empty land; it is no place name for the user.
+_PLUS_CODE = re.compile(r"^\s*[23456789CFGHJMPQRVWX]{2,8}\+[23456789CFGHJMPQRVWX]{0,3}[,\s]*")
+_AREA_TYPES = ("natural_feature", "colloquial_area", "administrative_area_level_3",
+               "administrative_area_level_1")
+
+
+def _without_plus_code(text):
+    """The address without a leading Plus Code; "" if nothing else is left."""
+    text = (text or "").strip()
+    if not _PLUS_CODE.match(text):
+        return text
+    return _PLUS_CODE.sub("", text, count=1).strip(" ,")
 
 
 def reverse_geocode_coordinates(
@@ -94,6 +110,7 @@ def reverse_geocode_coordinates(
             formatted_address = results[0].get("formatted_address", "")
             city = None
             country = None
+            area = None  # a region, a lake, a lagoon: better than a raw Plus Code
 
             # Extract city and country from address components
             for res in results:
@@ -103,18 +120,31 @@ def reverse_geocode_coordinates(
                         city = comp.get("long_name")
                     elif not city and "administrative_area_level_2" in types:
                         city = comp.get("long_name")
+                    if not area and any(t in types for t in _AREA_TYPES):
+                        area = comp.get("long_name")
                     if not country and "country" in types:
                         country = comp.get("long_name")
+
+            readable = _without_plus_code(formatted_address)
+            if not readable:
+                for res in results:
+                    readable = (_without_plus_code(res.get("formatted_address", ""))
+                                or _without_plus_code((res.get("plus_code") or {}).get("compound_code", "")))
+                    if readable:
+                        break
 
             if city and country:
                 display_name = f"{city}, {country}"
             elif city:
                 display_name = city
-            elif country:
-                display_name = country
-            elif formatted_address:
-                display_name = formatted_address
+            elif area and country and area != country:
+                display_name = f"{area}, {country}"
+            elif area or country:
+                display_name = area or country
+            elif readable:
+                display_name = readable
             else:
+                # Only a Plus Code (open water, a lagoon, empty land): coordinates read better.
                 display_name = fallback_name
 
             return {

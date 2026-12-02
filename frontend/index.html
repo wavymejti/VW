@@ -402,6 +402,11 @@
             <div class="draw-route-panel" id="draw-route-panel" hidden>
                 <button type="button" class="draw-route-close" id="btn-draw-cancel" aria-label="Stop drawing">×</button>
                 <div class="draw-route-hint" id="draw-route-hint">✏️ Draw your route with one finger, from the start to the destination.</div>
+                <!-- Zoom while drawing, until the first touch (the drawing layer covers Google's zoom control) -->
+                <div class="draw-zoom" id="draw-zoom" role="group" aria-label="Zoom the map" hidden>
+                    <button type="button" class="draw-zoom-btn" data-zoom="1" aria-label="Zoom in">+</button>
+                    <button type="button" class="draw-zoom-btn" data-zoom="-1" aria-label="Zoom out">−</button>
+                </div>
                 <div class="draw-route-summary" id="draw-route-summary" hidden>
                     <div class="draw-route-ends"><strong id="draw-from">…</strong> → <strong id="draw-to">…</strong></div>
                     <div class="draw-mode" id="draw-mode" role="radiogroup" aria-label="What the line does" hidden>
@@ -440,6 +445,12 @@
                 <span id="campsite-review-text">🏕️ Campsites are picked for your nights</span>
                 <button type="button" class="campsite-review-btn" id="btn-review-campsites">Review campsites</button>
                 <button type="button" class="campsite-review-close" id="btn-dismiss-campsite-bar" aria-label="Close">×</button>
+            </div>
+
+            <!-- Warnings of a map edit (long days, skipped points): visible while the chat is closed -->
+            <div class="route-warning-bar" id="route-warning-bar" role="status" hidden>
+                <span id="route-warning-text"></span>
+                <button type="button" class="campsite-review-close" id="btn-dismiss-route-warning" aria-label="Close">×</button>
             </div>
 
             <!-- Floating Chat Bubble on Map -->

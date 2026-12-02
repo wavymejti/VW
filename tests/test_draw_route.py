@@ -111,7 +111,10 @@ def test_drawing_ui_is_touch_only():
 def test_drawn_line_is_sampled_by_kilometres_not_pixels():
     with open(os.path.join(ROOT, "frontend", "app.js"), encoding="utf-8") as f:
         js = f.read()
-    assert "const VIA_STEP_KM = 10;" in js and "passThroughByKm(toLL(px))" in js
+    assert "const VIA_STEP_KM = 10;" in js
+    # from the simplified line shown on the map, not from the raw finger trace (Dec 2026)
+    assert "passThroughByKm(shown)" in js and "const shown = toLL(simple);" in js
+    assert "passThroughByKm(toLL(px))" not in js and "function samplePassThrough(" not in js
 
 
 def test_too_many_points_for_google_are_thinned_but_stops_stay():

@@ -156,5 +156,45 @@ class TestLocationService(unittest.TestCase):
             })
 
 
+# ── Raw Plus Codes are no place names (2 Dec 2026: "Wola Batorska to 8FQJ7GQ6+54") ──
+
+def _reverse_with(results):
+    client = MagicMock()
+    client.reverse_geocode.return_value = results
+    with patch("tools.maps_client.get_client", return_value=client):
+        return reverse_geocode_coordinates(45.28789, 12.51033, lang="en")
+
+
+def test_reverse_geocode_skips_raw_plus_code():
+    res = _reverse_with([
+        {"formatted_address": "8FQJ7GQ6+54", "types": ["plus_code"],
+         "address_components": [{"long_name": "8FQJ7GQ6+54", "types": ["plus_code"]}]},
+        {"formatted_address": "Veneto, Italy", "types": ["administrative_area_level_1", "political"],
+         "address_components": [
+             {"long_name": "Veneto", "types": ["administrative_area_level_1", "political"]},
+             {"long_name": "Italy", "types": ["country", "political"]}]},
+    ])
+    assert "+" not in res["name"]
+    assert res["name"] == "Veneto, Italy"
+
+
+def test_reverse_geocode_lagoon_name_beats_the_region():
+    res = _reverse_with([
+        {"formatted_address": "8FQJ7GQ6+54", "address_components": [{"long_name": "8FQJ7GQ6+54", "types": ["plus_code"]}]},
+        {"formatted_address": "Venetian Lagoon, Italy", "address_components": [
+            {"long_name": "Venetian Lagoon", "types": ["natural_feature", "establishment"]},
+            {"long_name": "Italy", "types": ["country", "political"]}]},
+    ])
+    assert res["name"] == "Venetian Lagoon, Italy"
+
+
+def test_reverse_geocode_only_a_plus_code_falls_back_to_readable_text():
+    # compound code with a town: the town; nothing but the code: coordinates
+    res = _reverse_with([{"formatted_address": "7GQ6+54 Cavallino-Treporti, Italy", "address_components": []}])
+    assert res["name"] == "Cavallino-Treporti, Italy"
+    res = _reverse_with([{"formatted_address": "8FQJ7GQ6+54", "address_components": []}])
+    assert "+" not in res["name"] and "°N" in res["name"] and "°E" in res["name"]
+
+
 if __name__ == "__main__":
     unittest.main()

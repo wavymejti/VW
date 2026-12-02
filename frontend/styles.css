@@ -4565,6 +4565,32 @@ button:active, .nav-item:active, .quick-action:active, .suggestion-tile:active {
     cursor: pointer;
 }
 
+/* Warnings of a map edit (app.js: showRouteWarnings); below the campsite bar when both show */
+.route-warning-bar {
+    position: absolute;
+    top: 78px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    width: max-content;
+    max-width: min(640px, calc(100% - 140px));
+    padding: 10px 12px 10px 16px;
+    background: #FFF8E1;
+    color: #7A4100;
+    border: 1px solid #FFE082;
+    border-radius: 18px;
+    box-shadow: 0 4px 16px rgba(0, 30, 80, 0.18);
+    font-size: 0.88rem;
+    font-weight: 600;
+}
+.route-warning-bar[hidden] { display: none; }
+@media (max-width: 600px) {
+    .route-warning-bar { max-width: calc(100% - 32px); }
+}
+
 /* ── Start form (Direct / Point-to-point / Turnaround) ─────────── */
 .trip-form {
     max-width: 560px;
@@ -4675,6 +4701,22 @@ button:active, .nav-item:active, .quick-action:active, .suggestion-tile:active {
     background: rgba(0, 30, 80, 0.04);
 }
 .draw-layer[hidden], .draw-route-panel[hidden], .draw-route-summary[hidden], .draw-route-hint[hidden] { display: none; }
+/* +/− while drawing, until the first touch (app.js: _showDrawStartHint) */
+.draw-zoom { display: flex; gap: 8px; }
+.draw-zoom[hidden] { display: none; }
+.draw-zoom-btn {
+    width: 44px;
+    height: 44px;
+    border: 1.5px solid var(--vw-border);
+    border-radius: var(--radius);
+    background: var(--vw-bg);
+    color: var(--vw-primary);
+    font-size: 1.4rem;
+    font-weight: 700;
+    line-height: 1;
+    cursor: pointer;
+    touch-action: manipulation;
+}
 .draw-route-panel {
     position: absolute;
     top: 24px;

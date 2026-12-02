@@ -15,6 +15,7 @@ import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import json
+import time
 import subprocess
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
@@ -446,6 +447,7 @@ def api_select_travel_suggestion():
 
 
 from tools.trip_store import _sanitize_for_json, _get_trip_data  # noqa: E402
+from tools.chat_log import log_route_edit  # noqa: E402
 
 # English-only for now (UI, chat replies, Sniffer). APP_ENGLISH_ONLY=0 brings PL/DE back.
 ENGLISH_ONLY = os.getenv("APP_ENGLISH_ONLY", "1") != "0"
@@ -1073,6 +1075,14 @@ def api_select_camping():
     return jsonify({"status": "success", "message": "Camping selected and route updated.", "trip_data": trip_data})
 
 
+def _trip_before_edit(trip_id):
+    """The trip as it is before a map edit, for the route_edit log line (never raises)."""
+    try:
+        return _get_trip_data(trip_id) if trip_id else None
+    except Exception:
+        return None
+
+
 @app.route("/api/reshape_route", methods=["POST"])
 def api_reshape_route():
     """
@@ -1091,12 +1101,18 @@ def api_reshape_route():
     if not isinstance(stroke, list) or len(stroke) > 40:
         return jsonify({"status": "error", "code": "bad_line", "message": "Invalid line."}), 400
     trip_id = data.get("trip_id") or session.get("active_trip_id")
+    before, t0 = _trip_before_edit(trip_id), time.time()
     try:
         result = reshape_route(trip_id, stroke)
     except Exception as e:
-        return jsonify({"status": "error", "code": "failed",
-                        "message": f"The route could not be changed: {e}"}), 500
-    if result.get("status") != "success":
+        result = {"status": "error", "code": "failed", "message": f"The route could not be changed: {e}"}
+        log_route_edit("reshape", session.get("user_id"), trip_id, stroke, result, time.time() - t0,
+                       before=before, http_status=500, error=repr(e))
+        return jsonify(result), 500
+    ok = result.get("status") == "success"
+    log_route_edit("reshape", session.get("user_id"), trip_id, stroke, result, time.time() - t0,
+                   before=before, http_status=200 if ok else 400)
+    if not ok:
         return jsonify(result), 400
 
     # Tell the chat, so the next messages know the route changed.
@@ -1128,13 +1144,19 @@ def api_extend_route():
     if not isinstance(stroke, list) or len(stroke) > 40:
         return jsonify({"status": "error", "code": "bad_line", "message": "Invalid line."}), 400
     trip_id = data.get("trip_id") or session.get("active_trip_id")
+    before, t0 = _trip_before_edit(trip_id), time.time()
     try:
         result = extend_route(trip_id, stroke, end_label=data.get("end_label"),
                               extra_days=data.get("extra_days"), dest_days=data.get("dest_days") or 0)
     except Exception as e:
-        return jsonify({"status": "error", "code": "failed",
-                        "message": f"The trip could not be extended: {e}"}), 500
-    if result.get("status") != "success":
+        result = {"status": "error", "code": "failed", "message": f"The trip could not be extended: {e}"}
+        log_route_edit("extend", session.get("user_id"), trip_id, stroke, result, time.time() - t0,
+                       before=before, http_status=500, error=repr(e))
+        return jsonify(result), 500
+    ok = result.get("status") == "success"
+    log_route_edit("extend", session.get("user_id"), trip_id, stroke, result, time.time() - t0,
+                   before=before, http_status=200 if ok else 400)
+    if not ok:
         return jsonify(result), 400
 
     conversation_id = (data.get("conversation_id") or "").strip()[:64] or None
