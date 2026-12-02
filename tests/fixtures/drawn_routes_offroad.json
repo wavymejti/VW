@@ -349,5 +349,890 @@
     "message": null
    }
   ]
+ },
+ "log_index_172": {
+  "ts": "2026-12-02T08:34:12+00:00",
+  "message": "[form] Plan a trip: Poznań → Venice along the route drawn on the map, starting 2026-12-03, 6 days (estimated).",
+  "plan_route": {
+   "origin": {
+    "label": "Poznań",
+    "lat": 52.40310811045463,
+    "lng": 17.005302488803856
+   },
+   "destination": {
+    "label": "Venice",
+    "lat": 45.386017513052956,
+    "lng": 12.397321045398705
+   },
+   "num_days": 6,
+   "start_date": "2026-12-03",
+   "round_trip": false,
+   "via_points": [
+    {
+     "lat": 51.762935635246315,
+     "lng": 16.09033391287272
+    },
+    {
+     "lat": 50.92263842815137,
+     "lng": 16.127099603923902
+    },
+    {
+     "lat": 50.272384460191965,
+     "lng": 17.037768453481476
+    },
+    {
+     "lat": 49.44146620567787,
+     "lng": 17.16057871200025
+    },
+    {
+     "lat": 48.75067490152145,
+     "lng": 16.357289854130176
+    },
+    {
+     "lat": 48.18364165041458,
+     "lng": 15.352770876197683
+    },
+    {
+     "lat": 47.62034893622585,
+     "lng": 14.35337276637409
+    },
+    {
+     "lat": 46.87933259615553,
+     "lng": 13.689067463894618
+    },
+    {
+     "lat": 46.35637418926787,
+     "lng": 12.751339853370803
+    },
+    {
+     "lat": 46.704763252053894,
+     "lng": 11.604933258691272
+    },
+    {
+     "lat": 47.06181281880274,
+     "lng": 10.441697994828969
+    },
+    {
+     "lat": 47.29538484883054,
+     "lng": 9.203333676411274
+    },
+    {
+     "lat": 47.45253540580518,
+     "lng": 7.943922227512246
+    },
+    {
+     "lat": 47.225034794765925,
+     "lng": 6.7159892704508515
+    },
+    {
+     "lat": 46.619823569247835,
+     "lng": 5.880127942005683
+    },
+    {
+     "lat": 45.88491797080619,
+     "lng": 6.436343011682009
+    },
+    {
+     "lat": 45.565025299191156,
+     "lng": 7.584478816480283
+    },
+    {
+     "lat": 45.559620544830175,
+     "lng": 8.834762895408284
+    },
+    {
+     "lat": 45.254110198422524,
+     "lng": 9.996184666182605
+    },
+    {
+     "lat": 45.23246565178737,
+     "lng": 11.227864247530126
+    }
+   ],
+   "more_days_if_needed": true
+  },
+  "bad_via_indices": null,
+  "detour_via_indices": [],
+  "logged_days": [
+   {
+    "day": 1,
+    "hours": 5.5,
+    "km": 375.0,
+    "stops": [
+     "start:Poznań",
+     "camping:Žulová"
+    ]
+   },
+   {
+    "day": 2,
+    "hours": 6.0,
+    "km": 416.7,
+    "stops": [
+     "start:Žulová",
+     "camping:Agriturismo Sant'Anna"
+    ]
+   },
+   {
+    "day": 3,
+    "hours": 4.7,
+    "km": 349.2,
+    "stops": [
+     "start:Agriturismo Sant'Anna",
+     "camping:Gauglerhof"
+    ]
+   },
+   {
+    "day": 4,
+    "hours": 6.3,
+    "km": 321.1,
+    "stops": [
+     "start:Gauglerhof",
+     "camping:Oberolang"
+    ]
+   },
+   {
+    "day": 5,
+    "hours": 6.1,
+    "km": 357.0,
+    "stops": [
+     "start:Oberolang",
+     "camping:Camping Dornbirn"
+    ]
+   },
+   {
+    "day": 6,
+    "hours": 4.9,
+    "km": 367.9,
+    "stops": [
+     "start:Camping Dornbirn",
+     "camping:Camping Les Lumes"
+    ]
+   },
+   {
+    "day": 7,
+    "hours": 6.6,
+    "km": 406.8,
+    "stops": [
+     "start:Camping Les Lumes",
+     "camping:Les Houches, 55 Avenue des Alpages"
+    ]
+   },
+   {
+    "day": 8,
+    "hours": 5.0,
+    "km": 336.3,
+    "stops": [
+     "start:Les Houches, 55 Avenue des Alpages",
+     "camping:Pero,A4 Torino - Trieste"
+    ]
+   },
+   {
+    "day": 9,
+    "hours": 6.5,
+    "km": 442.5,
+    "stops": [
+     "start:Pero,A4 Torino - Trieste",
+     "end:Venice"
+    ]
+   }
+  ]
+ },
+ "log_index_173": {
+  "ts": "2026-12-02T08:36:10+00:00",
+  "message": "[form] Plan a trip: Sieborowice → Venice along the route drawn on the map, starting 2026-12-03, 8 days (estimated).",
+  "plan_route": {
+   "origin": {
+    "label": "Sieborowice",
+    "lat": 50.16765924144526,
+    "lng": 20.04857516453764
+   },
+   "destination": {
+    "label": "Venice",
+    "lat": 45.33538776273297,
+    "lng": 12.326752902727337
+   },
+   "num_days": 8,
+   "start_date": "2026-12-03",
+   "round_trip": false,
+   "via_points": [
+    {
+     "lat": 49.37858188896716,
+     "lng": 19.100258567018688
+    },
+    {
+     "lat": 48.98469697093252,
+     "lng": 20.79901242512755
+    },
+    {
+     "lat": 48.0445664987489,
+     "lng": 19.94380534595563
+    },
+    {
+     "lat": 47.388584120160644,
+     "lng": 19.434896089282
+    },
+    {
+     "lat": 46.67203633478701,
+     "lng": 20.35952997782872
+    },
+    {
+     "lat": 46.30478499176684,
+     "lng": 18.897105118011236
+    },
+    {
+     "lat": 46.60585162965641,
+     "lng": 17.128775170704362
+    },
+    {
+     "lat": 47.03075595392506,
+     "lng": 15.404318318154605
+    },
+    {
+     "lat": 47.98286683901756,
+     "lng": 16.16064561435412
+    },
+    {
+     "lat": 49.082013971127495,
+     "lng": 16.683616550426695
+    },
+    {
+     "lat": 49.254308461765525,
+     "lng": 14.961320624238487
+    },
+    {
+     "lat": 49.77194889664346,
+     "lng": 13.205527498060462
+    },
+    {
+     "lat": 49.4539095602466,
+     "lng": 11.326778189796176
+    },
+    {
+     "lat": 48.87337786603637,
+     "lng": 9.6196737985028
+    },
+    {
+     "lat": 48.09464437700754,
+     "lng": 8.128401123182265
+    },
+    {
+     "lat": 47.103633566179944,
+     "lng": 6.997692876835951
+    },
+    {
+     "lat": 46.14229263041322,
+     "lng": 6.123143523058755
+    },
+    {
+     "lat": 45.53377365134071,
+     "lng": 7.699314995581434
+    },
+    {
+     "lat": 45.502847785090765,
+     "lng": 9.451504081083772
+    },
+    {
+     "lat": 45.5116691828629,
+     "lng": 10.93302905472608
+    }
+   ],
+   "more_days_if_needed": true
+  },
+  "bad_via_indices": null,
+  "detour_via_indices": [],
+  "logged_days": [
+   {
+    "day": 1,
+    "hours": 5.8,
+    "km": 395.8,
+    "stops": [
+     "start:Sieborowice",
+     "camping:626 Nová"
+    ]
+   },
+   {
+    "day": 2,
+    "hours": 6.3,
+    "km": 435.1,
+    "stops": [
+     "start:626 Nová",
+     "camping:Szentesi Sport- és Üdülőközpont Nonprofit Kft."
+    ]
+   },
+   {
+    "day": 3,
+    "hours": 5.4,
+    "km": 388.3,
+    "stops": [
+     "start:Szentesi Sport- és Üdülőközpont Nonprofit Kft.",
+     "camping:Zalaszabari Erzsébet Tábor"
+    ]
+   },
+   {
+    "day": 4,
+    "hours": 4.2,
+    "km": 379.1,
+    "stops": [
+     "start:Zalaszabari Erzsébet Tábor",
+     "camping:Oedlitz,Unnamed Road"
+    ]
+   },
+   {
+    "day": 5,
+    "hours": 5.9,
+    "km": 453.4,
+    "stops": [
+     "start:Oedlitz,Unnamed Road",
+     "camping:Bezděkov pod Třemšínem,  Unnamed Road"
+    ]
+   },
+   {
+    "day": 6,
+    "hours": 5.9,
+    "km": 440.3,
+    "stops": [
+     "start:Bezděkov pod Třemšínem,  Unnamed Road",
+     "camping:Käferparkplatz"
+    ]
+   },
+   {
+    "day": 7,
+    "hours": 6.5,
+    "km": 435.5,
+    "stops": [
+     "start:Käferparkplatz",
+     "camping:Le Russey, 15 1 Clos des Logeottes"
+    ]
+   },
+   {
+    "day": 8,
+    "hours": 6.9,
+    "km": 527.9,
+    "stops": [
+     "start:Le Russey, 15 1 Clos des Logeottes",
+     "camping:Torino,A4"
+    ]
+   },
+   {
+    "day": 9,
+    "hours": 6.1,
+    "km": 381.2,
+    "stops": [
+     "start:Torino,A4",
+     "end:Venice"
+    ]
+   }
+  ]
+ },
+ "log_index_175": {
+  "ts": "2026-12-02T08:37:51+00:00",
+  "message": "[form] Plan a trip: Wola Batorska → 8FQJ7GQ6+54 along the route drawn on the map, starting 2026-12-03, 6 days (estimated).",
+  "plan_route": {
+   "origin": {
+    "label": "Wola Batorska",
+    "lat": 50.067995314617164,
+    "lng": 20.294921874999993
+   },
+   "destination": {
+    "label": "8FQJ7GQ6+54",
+    "lat": 45.2878891180395,
+    "lng": 12.510325193405144
+   },
+   "num_days": 6,
+   "start_date": "2026-12-03",
+   "round_trip": false,
+   "via_points": [
+    {
+     "lat": 49.29256907491394,
+     "lng": 19.565586884737986
+    },
+    {
+     "lat": 48.40982603611424,
+     "lng": 19.214784944849505
+    },
+    {
+     "lat": 47.50055270936679,
+     "lng": 19.077008545398705
+    },
+    {
+     "lat": 48.12644779071893,
+     "lng": 18.28854115698339
+    },
+    {
+     "lat": 48.57453740982383,
+     "lng": 17.09328108826968
+    },
+    {
+     "lat": 48.93648250573274,
+     "lng": 15.82389939140353
+    },
+    {
+     "lat": 49.31407324487499,
+     "lng": 14.55095755219132
+    },
+    {
+     "lat": 49.5631140060296,
+     "lng": 13.199288859808105
+    },
+    {
+     "lat": 49.51470925118443,
+     "lng": 11.799422618841596
+    },
+    {
+     "lat": 49.25161551284433,
+     "lng": 10.453033336365573
+    },
+    {
+     "lat": 48.94819071604102,
+     "lng": 9.133414539684308
+    },
+    {
+     "lat": 48.53719522252519,
+     "lng": 7.894893042096439
+    },
+    {
+     "lat": 47.98707471196392,
+     "lng": 6.799816592188715
+    },
+    {
+     "lat": 47.27906392683978,
+     "lng": 5.9468402609164315
+    },
+    {
+     "lat": 46.412098224144614,
+     "lng": 5.644028070207856
+    },
+    {
+     "lat": 45.627526647391626,
+     "lng": 6.288899632737207
+    },
+    {
+     "lat": 45.150670847414666,
+     "lng": 7.37574708330945
+    },
+    {
+     "lat": 45.00034033435231,
+     "lng": 8.651905098857851
+    },
+    {
+     "lat": 45.03643770684562,
+     "lng": 9.943718866232553
+    },
+    {
+     "lat": 45.18362328751243,
+     "lng": 11.222742694226211
+    }
+   ],
+   "more_days_if_needed": true
+  },
+  "bad_via_indices": null,
+  "detour_via_indices": [],
+  "logged_days": [
+   {
+    "day": 1,
+    "hours": 6.0,
+    "km": 388.7,
+    "stops": [
+     "start:Wola Batorska",
+     "camping:Szendehely,  E77"
+    ]
+   },
+   {
+    "day": 2,
+    "hours": 5.9,
+    "km": 420.5,
+    "stops": [
+     "start:Szendehely,  E77",
+     "camping:Vlasatice"
+    ]
+   },
+   {
+    "day": 3,
+    "hours": 6.2,
+    "km": 387.3,
+    "stops": [
+     "start:Vlasatice",
+     "camping:Moosbach"
+    ]
+   },
+   {
+    "day": 4,
+    "hours": 5.7,
+    "km": 476.7,
+    "stops": [
+     "start:Moosbach",
+     "camping:Meißenheim, 38 Winkelstraße"
+    ]
+   },
+   {
+    "day": 5,
+    "hours": 6.7,
+    "km": 457.9,
+    "stops": [
+     "start:Meißenheim, 38 Winkelstraße",
+     "camping:Saint-Martin-du-Fresne, 6 Impasse du Peronier"
+    ]
+   },
+   {
+    "day": 6,
+    "hours": 6.1,
+    "km": 485.8,
+    "stops": [
+     "start:Saint-Martin-du-Fresne, 6 Impasse du Peronier",
+     "camping:Valenza ,2 Strada Mazzucchetto - Ceriana"
+    ]
+   },
+   {
+    "day": 7,
+    "hours": 5.9,
+    "km": 451.4,
+    "stops": [
+     "start:Valenza ,2 Strada Mazzucchetto - Ceriana",
+     "end:8FQJ7GQ6+54"
+    ]
+   }
+  ]
+ },
+ "log_index_176": {
+  "ts": "2026-12-02T09:43:37+00:00",
+  "message": "[form] Plan a trip: Kraków → 45.3056°N, 12.5480°E along the route drawn on the map, starting 2026-12-03, 10 days (estimated).",
+  "plan_route": {
+   "origin": {
+    "label": "Kraków",
+    "lat": 50.08411091924753,
+    "lng": 20.144251465797417
+   },
+   "destination": {
+    "label": "45.3056°N, 12.5480°E",
+    "lat": 45.30555485812422,
+    "lng": 12.547992795705788
+   },
+   "num_days": 10,
+   "start_date": "2026-12-03",
+   "round_trip": false,
+   "via_points": [
+    {
+     "lat": 48.94055891696094,
+     "lng": 20.193293580262242
+    },
+    {
+     "lat": 47.90547402635822,
+     "lng": 19.639183164615766
+    },
+    {
+     "lat": 47.06337121048743,
+     "lng": 18.49791970258038
+    },
+    {
+     "lat": 46.25295613937767,
+     "lng": 17.31925018856007
+    },
+    {
+     "lat": 45.87970593453929,
+     "lng": 15.854645215307578
+    },
+    {
+     "lat": 46.9515810112108,
+     "lng": 15.652625056798646
+    },
+    {
+     "lat": 48.09037168543761,
+     "lng": 15.491197667851003
+    },
+    {
+     "lat": 49.1407431861174,
+     "lng": 14.865554973558071
+    },
+    {
+     "lat": 49.95614811735333,
+     "lng": 13.663574144072214
+    },
+    {
+     "lat": 50.29520465854608,
+     "lng": 11.970940315403968
+    },
+    {
+     "lat": 50.36026107107183,
+     "lng": 10.184980296000822
+    },
+    {
+     "lat": 50.064033730078556,
+     "lng": 8.4727688182256
+    },
+    {
+     "lat": 49.40591757141664,
+     "lng": 7.040097933702417
+    },
+    {
+     "lat": 48.5665389354195,
+     "lng": 5.866444174076359
+    },
+    {
+     "lat": 47.48622335468596,
+     "lng": 5.356025673075817
+    },
+    {
+     "lat": 46.357359425525544,
+     "lng": 5.371417978672247
+    },
+    {
+     "lat": 45.443202298858864,
+     "lng": 6.3014599503064606
+    },
+    {
+     "lat": 45.03085278537154,
+     "lng": 7.794889460862903
+    },
+    {
+     "lat": 44.872100938431856,
+     "lng": 9.380905745426032
+    },
+    {
+     "lat": 45.100515693672214,
+     "lng": 10.956505231007647
+    }
+   ],
+   "more_days_if_needed": true
+  },
+  "bad_via_indices": null,
+  "detour_via_indices": [],
+  "logged_days": [
+   {
+    "day": 1,
+    "hours": 5.2,
+    "km": 317.3,
+    "stops": [
+     "start:Kraków",
+     "camping:Tó-Strand kemping"
+    ]
+   },
+   {
+    "day": 2,
+    "hours": 5.7,
+    "km": 465.8,
+    "stops": [
+     "start:Tó-Strand kemping",
+     "camping:Thermal Camping Zalakaros"
+    ]
+   },
+   {
+    "day": 3,
+    "hours": 5.6,
+    "km": 497.3,
+    "stops": [
+     "start:Thermal Camping Zalakaros",
+     "camping:Seecamping Masai Mara"
+    ]
+   },
+   {
+    "day": 4,
+    "hours": 5.0,
+    "km": 336.2,
+    "stops": [
+     "start:Seecamping Masai Mara",
+     "camping:Camping and Guesthouse Pliskovice"
+    ]
+   },
+   {
+    "day": 5,
+    "hours": 5.2,
+    "km": 377.4,
+    "stops": [
+     "start:Camping and Guesthouse Pliskovice",
+     "camping:Wohnmobilstellplatz - Stellplatz Bischberg"
+    ]
+   },
+   {
+    "day": 6,
+    "hours": 5.2,
+    "km": 449.5,
+    "stops": [
+     "start:Wohnmobilstellplatz - Stellplatz Bischberg",
+     "camping:Eppelborn, 52 Hierscheider Straße"
+    ]
+   },
+   {
+    "day": 7,
+    "hours": 5.1,
+    "km": 426.2,
+    "stops": [
+     "start:Eppelborn, 52 Hierscheider Straße",
+     "camping:Camping de l'Ile"
+    ]
+   },
+   {
+    "day": 8,
+    "hours": 6.2,
+    "km": 483.5,
+    "stops": [
+     "start:Camping de l'Ile",
+     "camping:Camping Bellevue"
+    ]
+   },
+   {
+    "day": 9,
+    "hours": 4.2,
+    "km": 345.4,
+    "stops": [
+     "start:Camping Bellevue",
+     "camping:Alta Val Tidone,2 Via Rosa Pagani"
+    ]
+   },
+   {
+    "day": 10,
+    "hours": 5.8,
+    "km": 379.2,
+    "stops": [
+     "start:Alta Val Tidone,2 Via Rosa Pagani",
+     "end:45.3056°N, 12.5480°E"
+    ]
+   }
+  ]
+ },
+ "log_index_178": {
+  "ts": "2026-12-02T09:44:07+00:00",
+  "message": "[form] Plan a trip: Brezovica → 45.3355°N, 12.5215°E along the route drawn on the map, starting 2026-12-03, 2 days (estimated).",
+  "plan_route": {
+   "origin": {
+    "label": "Brezovica",
+    "lat": 45.73129474548839,
+    "lng": 15.911569247534949
+   },
+   "destination": {
+    "label": "45.3355°N, 12.5215°E",
+    "lat": 45.3355114247305,
+    "lng": 12.521499792626578
+   },
+   "num_days": 2,
+   "start_date": "2026-12-03",
+   "round_trip": false,
+   "via_points": [
+    {
+     "lat": 45.85563083767815,
+     "lng": 15.794031141143224
+    },
+    {
+     "lat": 45.9799669298679,
+     "lng": 15.676493034751497
+    },
+    {
+     "lat": 46.08613400746465,
+     "lng": 15.535008683969323
+    },
+    {
+     "lat": 46.15531556766846,
+     "lng": 15.344778473368239
+    },
+    {
+     "lat": 46.22449712787227,
+     "lng": 15.154548262767152
+    },
+    {
+     "lat": 46.274464833137216,
+     "lng": 14.952780909007643
+    },
+    {
+     "lat": 46.31577117521409,
+     "lng": 14.745812756794834
+    },
+    {
+     "lat": 46.35707751729096,
+     "lng": 14.538844604582026
+    },
+    {
+     "lat": 46.35003214261724,
+     "lng": 14.32397990317359
+    },
+    {
+     "lat": 46.34093732725944,
+     "lng": 14.108780497844117
+    },
+    {
+     "lat": 46.32693168983498,
+     "lng": 13.8953086709397
+    },
+    {
+     "lat": 46.26894073273257,
+     "lng": 13.697310442602578
+    },
+    {
+     "lat": 46.210949775630155,
+     "lng": 13.499312214265457
+    },
+    {
+     "lat": 46.15295881852774,
+     "lng": 13.301313985928335
+    },
+    {
+     "lat": 46.09496786142533,
+     "lng": 13.103315757591213
+    },
+    {
+     "lat": 46.02466772254136,
+     "lng": 12.923449497004496
+    },
+    {
+     "lat": 45.88683646297918,
+     "lng": 12.843059556128912
+    },
+    {
+     "lat": 45.74900520341701,
+     "lng": 12.762669615253328
+    },
+    {
+     "lat": 45.611173943854844,
+     "lng": 12.682279674377744
+    },
+    {
+     "lat": 45.47334268429267,
+     "lng": 12.601889733502162
+    }
+   ],
+   "more_days_if_needed": true
+  },
+  "bad_via_indices": null,
+  "detour_via_indices": [
+   10,
+   11,
+   12
+  ],
+  "logged_days": [
+   {
+    "day": 1,
+    "hours": 5.3,
+    "km": 232.9,
+    "stops": [
+     "start:Brezovica",
+     "camping:Cerklje na Gorenjskem,Sv Lenart"
+    ]
+   },
+   {
+    "day": 2,
+    "hours": 2.1,
+    "km": 92.2,
+    "stops": [
+     "start:Cerklje na Gorenjskem,Sv Lenart",
+     "camping:Camping de Bled"
+    ]
+   },
+   {
+    "day": 3,
+    "hours": 7.8,
+    "km": 352.1,
+    "stops": [
+     "start:Camping de Bled",
+     "camping:Kobarid,Staro selo"
+    ]
+   },
+   {
+    "day": 4,
+    "hours": 5.3,
+    "km": 255.9,
+    "stops": [
+     "start:Kobarid,Staro selo",
+     "end:45.3355°N, 12.5215°E"
+    ]
+   }
+  ]
  }
 }
