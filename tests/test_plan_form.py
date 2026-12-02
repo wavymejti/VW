@@ -281,3 +281,149 @@ def test_endpoint_uses_the_page_conversation(monkeypatch):
         r = c.post("/api/plan_form", json={"form": {}, "conversation_id": "page-7"})
         assert r.status_code == 400 and "destination" in r.get_json()["text"]
     server._CHAT_SESSIONS.clear()
+
+
+# ── Driving per day (Dec 2026) ───────────────────────────────
+
+BARCELONA = {"label": "Barcelona", "lat": 41.3874, "lng": 2.1686}
+BRNO = {"label": "Brno", "lat": 49.1951, "lng": 16.6068}
+
+
+def _form(**kw):
+    return {"mode": "direct", "origin": POZNAN, "destination": SALZBURG, "num_days": 4, **kw}
+
+
+@pytest.mark.parametrize("value,unit,hours,km", [
+    ("4", "h", 4.0, None), (4, None, 4.0, None), ("4,5", "h", 4.5, None), ("3.3", "h", 3.5, None),
+    ("300", "km", None, 300), (" 250 ", "KM", None, 250)])
+def test_drive_limit_is_parsed(value, unit, hours, km):
+    args, _ = form_to_plan_args(_form(drive_limit=value, drive_unit=unit), today=TODAY)
+    assert args.get("max_daily_drive_hours") == hours and args.get("max_daily_km") == km
+
+
+@pytest.mark.parametrize("value", [None, "", "   "])
+def test_empty_drive_limit_is_todays_behaviour(value):
+    args, summary = form_to_plan_args(_form(drive_limit=value, drive_unit="h"), today=TODAY)
+    assert "max_daily_drive_hours" not in args and "max_daily_km" not in args
+    assert summary == "Plan a trip: Poznań → Salzburg (direct), starting 2026-11-25, 4 days."
+
+
+@pytest.mark.parametrize("value,unit,message", [
+    ("0.5", "h", "1 to 12 hours"), ("13", "h", "1 to 12 hours"), ("abc", "h", "1 to 12 hours"),
+    ("40", "km", "50 to 1000 km"), ("1200", "km", "50 to 1000 km"), ("4", "mi", "hours (h) or kilometres")])
+def test_drive_limit_out_of_range_says_so(value, unit, message):
+    with pytest.raises(FormError, match=message.replace("(", r"\(").replace(")", r"\)")):
+        form_to_plan_args(_form(drive_limit=value, drive_unit=unit), today=TODAY)
+
+
+def test_drive_limit_in_the_summary():
+    _, summary = form_to_plan_args(_form(drive_limit="4", drive_unit="h"), today=TODAY)
+    assert summary.endswith("4 days, max 4 h driving a day.")
+    _, summary = form_to_plan_args(_form(drive_limit="4.5", drive_unit="h", num_days=None), today=TODAY)
+    assert "(estimated), max 4.5 h driving a day." in summary
+    _, summary = form_to_plan_args(_form(drive_limit="300", drive_unit="km"), today=TODAY)
+    assert summary.endswith("max 300 km driving a day.")
+
+
+def test_long_km_days_also_lift_the_hours():
+    """900 km a day would fail the planner's 6 h a day: the hours follow the km."""
+    args, _ = form_to_plan_args(_form(drive_limit="900", drive_unit="km"), today=TODAY)
+    assert args["max_daily_km"] == 900 and args["max_daily_drive_hours"] == 12.0
+    args, _ = form_to_plan_args(_form(drive_limit="400", drive_unit="km"), today=TODAY)
+    assert "max_daily_drive_hours" not in args
+
+
+def test_estimated_days_follow_the_limit():
+    # Poznań - Barcelona: ~1520 km straight, ~1900 km by road
+    at4 = estimate_days(POZNAN, BARCELONA, [], False, max_hours=4)
+    at8 = estimate_days(POZNAN, BARCELONA, [], False, max_hours=8)
+    assert at4 > estimate_days(POZNAN, BARCELONA, [], False) > at8
+    assert estimate_days(POZNAN, BARCELONA, [], False, max_hours=6) == estimate_days(POZNAN, BARCELONA, [], False)
+    assert (at4, at8) == (7, 4)
+    assert estimate_days(POZNAN, BARCELONA, [], False, max_km=300) == 7
+    args, _ = form_to_plan_args({"mode": "direct", "origin": POZNAN, "destination": BARCELONA,
+                                 "drive_limit": "4", "drive_unit": "h"}, today=TODAY)
+    assert args["num_days"] == at4
+
+
+def _max_driving(result):
+    return max(d["driving_hours"] for d in result["daily_schedules"] if d["driving_km"])
+
+
+def test_form_limit_holds_in_the_plan_and_is_kept_with_the_trip(maps):
+    args, _ = form_to_plan_args(_form(num_days=None, drive_limit="3", drive_unit="h"), today=TODAY)
+    result = pr.plan_route(**args)
+    assert result["status"] == "success", result
+    assert _max_driving(result) <= 3.05
+    assert result["trip"]["plan_params"]["max_daily_drive_hours"] == 3.0
+
+
+def test_default_limit_is_not_stored(maps):
+    args, _ = form_to_plan_args(_form(), today=TODAY)
+    assert "plan_params" not in pr.plan_route(**args)["trip"]
+
+
+def test_saved_trip_keeps_the_limit_after_modify_route(maps, monkeypatch):
+    """Plan from the form with 4 h, then add a town in the chat: days stay at most 4 h."""
+    from navigation import dispatcher as dp
+    import tools.db
+    args, _ = form_to_plan_args(_form(num_days=None, drive_limit="4", drive_unit="h"), today=TODAY)
+    first = pr.plan_route(**args)
+    assert _max_driving(first) <= 4.05
+    saved = first["trip"]["plan_params"]
+    monkeypatch.setattr(pr, "load_plan_params", lambda tid: saved)
+    monkeypatch.setattr(tools.db, "get_engine", lambda: (_ for _ in ()).throw(RuntimeError("no db")))
+    res = dp._handle_modify_route({"trip_id": "t1", "origin": POZNAN, "destination": SALZBURG,
+                                   "num_days": first["num_days"], "start_date": "2099-05-10",
+                                   "waypoints": [BRNO]})
+    assert res["status"] == "success", res
+    assert _max_driving(res) <= 4.05
+    assert res["trip"]["plan_params"]["max_daily_drive_hours"] == 4.0
+
+
+def test_a_new_limit_in_the_chat_wins(maps, monkeypatch):
+    from navigation import dispatcher as dp
+    seen = {}
+    monkeypatch.setattr(pr, "load_plan_params", lambda tid: {"max_daily_drive_hours": 4.0})
+    monkeypatch.setattr(dp, "plan_route", lambda **kw: seen.update(kw) or {"status": "error", "message": "x"})
+    dp._handle_modify_route({"trip_id": "t1", "origin": POZNAN, "destination": SALZBURG, "num_days": 5,
+                             "start_date": "2099-05-10", "max_daily_drive_hours": 7})
+    assert seen["max_daily_drive_hours"] == 7
+    seen.clear()
+    dp._handle_modify_route({"trip_id": "t1", "origin": POZNAN, "destination": SALZBURG, "num_days": 5,
+                             "start_date": "2099-05-10", "max_daily_km": 300})
+    assert seen["max_daily_km"] == 300 and "max_daily_drive_hours" not in seen   # km now, not the old 4 h
+
+
+def test_unsaved_trip_keeps_the_limit_through_the_chat(maps, monkeypatch):
+    """Anonymous: the chat session (last_plan) carries the form's limit to modify_route."""
+    args, _ = form_to_plan_args(_form(num_days=None, drive_limit="4", drive_unit="h"), today=TODAY)
+    session = {"history": [], "lang": "en"}
+    call = lambda name, a: SimpleNamespace(id="c", function=SimpleNamespace(name=name, arguments=json.dumps(a)))
+    out = []
+    ch._run_tool(session, call("plan_route", args), out)
+    assert out[-1]["result"]["status"] == "success"
+    assert session["last_plan"]["max_daily_drive_hours"] == 4.0
+    ch._run_tool(session, call("modify_route", {"waypoints": [BRNO]}), out)
+    res = out[-1]["result"]
+    assert res["status"] == "success", res
+    assert _max_driving(res) <= 4.05
+
+
+def test_auto_days_without_coordinates_get_more_days_not_an_error(maps):
+    """Typed names (not picked from the list): the estimate is 1 day; the planner adds days."""
+    maps.geocode.side_effect = lambda label, *a, **k: [{
+        "geometry": {"location": {"lat": p["lat"], "lng": p["lng"]}}, "place_id": label,
+        "formatted_address": label}] if (p := {"Poznań": POZNAN, "Salzburg": SALZBURG}.get(label)) else []
+    form = {"mode": "direct", "origin": "Poznań", "destination": "Salzburg",
+            "drive_limit": "3", "drive_unit": "h"}
+    args, _ = form_to_plan_args(form, today=TODAY)
+    assert args["num_days"] == 1 and args["more_days_if_needed"] is True
+    result = pr.plan_route(**args)
+    assert result["status"] == "success", result
+    assert result["num_days"] == 2 and _max_driving(result) <= 3.05     # 5.8 h of driving in the mock
+    assert any("raised" in w for w in result.get("warnings") or [])
+
+    fixed, _ = form_to_plan_args({**form, "num_days": 1}, today=TODAY)   # the user's own day count
+    assert "more_days_if_needed" not in fixed
+    assert pr.plan_route(**fixed)["status"] == "error"

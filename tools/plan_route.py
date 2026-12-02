@@ -480,6 +480,7 @@ def plan_route(
     allow_far_waypoints=False,
     route_stops=None,
     via_points=None,
+    more_days_if_needed=False,
 ):
     """
     Plan a multi-day route from origin to destination.
@@ -515,6 +516,9 @@ def plan_route(
         via_points (list): Points the route must pass through without stopping, in order
             ([{"lat", "lng"}], e.g. a line drawn on the map). They shape the route and each
             day's directions but are no stops: no marker, no day split of their own.
+        more_days_if_needed (bool): num_days was only estimated (the start form's "Auto"): add
+            driving days when the route needs more than num_days x max_daily_drive_hours,
+            instead of failing.
 
     Returns:
         dict: Complete trip plan with daily schedules, plus `warnings`
@@ -676,6 +680,14 @@ def plan_route(
                 f"{max_daily_km:.0f} km ({total_distance_km:.0f} km in total)."
             )
             num_days = needed
+
+    if more_days_if_needed and total_duration_hours > num_days * max_daily_drive_hours:
+        needed = math.ceil(total_duration_hours / max_daily_drive_hours - 1e-9)
+        warnings.append(
+            f"Driving days raised from {num_days} to {needed} to keep days under "
+            f"{max_daily_drive_hours:g} h ({total_duration_hours:.1f} h in total)."
+        )
+        num_days = needed
 
     # Validate feasibility (after any day-count adjustment)
     if total_duration_hours > num_days * max_daily_drive_hours:
@@ -1113,9 +1125,13 @@ def plan_route(
         "total_driving_hours": round(sum(d["driving_hours"] for d in daily_schedules), 1),
         "total_driving_km": round(sum(d["driving_km"] for d in daily_schedules), 1),
     }
-    # How the route was shaped (start form / drawn line): modify_route re-plans with it, so a
-    # later change in the chat keeps the stop order and the drawing.
-    plan_params = {k: v for k, v in (("route_stops", kept_route_stops), ("via_points", via)) if v}
+    # How the route was shaped (start form / drawn line) and the daily driving limit:
+    # modify_route re-plans with it, so a later change in the chat keeps the stop order,
+    # the drawing and the limit.
+    plan_params = {k: v for k, v in (("route_stops", kept_route_stops), ("via_points", via),
+                                     ("max_daily_km", max_daily_km),
+                                     ("max_daily_drive_hours",
+                                      max_daily_drive_hours if max_daily_drive_hours != 6.0 else None)) if v}
     if plan_params:
         trip["plan_params"] = plan_params
 
@@ -1358,7 +1374,7 @@ def _ensure_plan_params_column():
 
 
 def _save_plan_params(trip_id, plan_params):
-    """Keep route_stops / via_points with a saved trip. Failing here never fails the trip."""
+    """Keep route_stops / via_points / the daily limit with a saved trip. Failing here never fails the trip."""
     import json
     try:
         _ensure_plan_params_column()
@@ -1370,7 +1386,8 @@ def _save_plan_params(trip_id, plan_params):
 
 
 def load_plan_params(trip_id):
-    """route_stops / via_points a saved trip was planned with ({} if none or unknown)."""
+    """route_stops / via_points / max_daily_km / max_daily_drive_hours a saved trip was planned
+    with ({} if none or unknown)."""
     import json
     if not trip_id:
         return {}

@@ -601,10 +601,16 @@ def _handle_modify_route(arguments):
         # Stops from the start form and a drawn line: keep their order / shape (see _keep_trip_shape).
         route_stops = arguments.get("route_stops")
         via_points = arguments.get("via_points")
-        if trip_id and route_stops is None and via_points is None:
+        no_limit = not max_daily_km and not max_daily_drive_hours
+        if trip_id and ((route_stops is None and via_points is None) or no_limit):
             from tools.plan_route import load_plan_params
             saved = load_plan_params(trip_id)
-            route_stops, via_points = saved.get("route_stops"), saved.get("via_points")
+            if route_stops is None and via_points is None:
+                route_stops, via_points = saved.get("route_stops"), saved.get("via_points")
+            if no_limit:
+                # The daily driving limit from the start form (or an earlier change) stays.
+                max_daily_km = saved.get("max_daily_km")
+                max_daily_drive_hours = saved.get("max_daily_drive_hours")
         origin_changed = bool(arguments.get("_origin_changed")) or _moved(asked_ends, saved_ends)
 
         if not all([origin, destination, num_days, start_date]):

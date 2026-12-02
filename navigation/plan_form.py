@@ -8,6 +8,8 @@ Modes:
 - drawn:       A -> B along a line drawn on the map (touch screens); `via_points` are passed
                through without stopping
 
+Driving per day (optional): `drive_limit` + `drive_unit` "h" (-> max_daily_drive_hours) or "km"
+(-> max_daily_km); empty = the planner's default (6 h).
 Each stop has `nights`: 0 = pass through, 1 = one night there, n = n nights (a stay).
 At the destination: `dest_days` full days there (all modes) and, on a turnaround,
 `dest_overnight` = one night there and straight back (older clients: `dest_nights`).
@@ -24,6 +26,10 @@ MAX_STOPS = 10
 MAX_NIGHTS = 30
 KM_PER_DRIVING_DAY = 450  # with ~1.25 road factor on straight lines: about 5-6 h at the wheel
 ROAD_FACTOR = 1.25
+DEFAULT_DRIVE_HOURS = 6.0  # plan_route's max_daily_drive_hours default
+KM_PER_DRIVING_HOUR = KM_PER_DRIVING_DAY / DEFAULT_DRIVE_HOURS  # 75: cautious, motorways are faster
+DRIVE_HOURS_RANGE = (1, 12)
+DRIVE_KM_RANGE = (50, 1000)
 
 
 class FormError(ValueError):
@@ -88,19 +94,50 @@ def _km(a, b):
     return 2 * 6371 * math.asin(math.sqrt(h))
 
 
+def _drive_limit(form):
+    """
+    (hours, km) from the form's "Driving per day"; (None, None) when left empty.
+    Raises FormError outside DRIVE_HOURS_RANGE / DRIVE_KM_RANGE.
+    """
+    raw = form.get("drive_limit")
+    if raw in (None, "") or (isinstance(raw, str) and not raw.strip()):
+        return None, None
+    unit = (form.get("drive_unit") or "h").strip().lower()
+    if unit not in ("h", "km"):
+        raise FormError("Driving per day is in hours (h) or kilometres (km).")
+    try:
+        value = float(str(raw).replace(",", "."))
+    except (TypeError, ValueError):
+        value = float("nan")
+    lo, hi = DRIVE_HOURS_RANGE if unit == "h" else DRIVE_KM_RANGE
+    if not lo <= value <= hi:  # also NaN
+        raise FormError(f"Driving per day: {lo} to {hi} hours." if unit == "h"
+                        else f"Driving per day: {lo} to {hi} km.")
+    if unit == "h":
+        return round(value * 2) / 2, None    # half hours
+    return None, int(round(value))
+
+
+def _km_per_driving_day(max_hours=None, max_km=None):
+    if max_km:
+        return max_km
+    return (max_hours or DEFAULT_DRIVE_HOURS) * KM_PER_DRIVING_HOUR
+
+
 def estimate_days(origin, destination, stops, round_trip, dest_days=0, dest_overnight=False,
-                  via_points=None):
+                  via_points=None, max_hours=None, max_km=None):
     """
     A sensible trip length when the form leaves it empty: driving days from the straight-line
     distance (x road factor), at least one per night on the way, plus the stay days.
     Needs coordinates; without them the planner geocodes and we guess from the stops alone.
+    A daily limit (`max_hours` at a cautious 75 km/h, or `max_km`) sets the km per driving day.
     """
     out = [s for s in stops if s["leg"] != "back"]
     back = [s for s in stops if s["leg"] == "back"]
     path = [origin] + out + list(via_points or []) + [destination] + (back + [origin] if round_trip else [])
     if all("lat" in p for p in path):
         km = sum(_km(a, b) for a, b in zip(path, path[1:])) * ROAD_FACTOR
-        driving = max(1, math.ceil(km / KM_PER_DRIVING_DAY))
+        driving = max(1, math.ceil(km / _km_per_driving_day(max_hours, max_km)))
     else:
         driving = 2 if round_trip else 1
     nights_on_way = sum(1 for s in stops if s["nights"] >= 1) + (1 if round_trip and dest_overnight else 0)
@@ -169,10 +206,11 @@ def form_to_plan_args(form, today=None):
         num_days = None
     if num_days is not None and not 1 <= num_days <= 60:
         raise FormError("A trip can be 1 to 60 days long.")
+    max_hours, max_km = _drive_limit(form)
     auto_days = num_days is None
     if auto_days:
         num_days = estimate_days(origin, destination, stops, round_trip, dest_days, dest_overnight,
-                                 via_points)
+                                 via_points, max_hours, max_km)
 
     route_stops = [s for s in stops if s["leg"] == "out"]
     if dest_overnight:
@@ -193,6 +231,16 @@ def form_to_plan_args(form, today=None):
     if dest_days:
         # Full days at the destination (the turnaround on a round trip); part of num_days.
         args["stays"] = [{"label": None, "days": dest_days}]
+    if auto_days:
+        # Only an estimate (straight lines, or no coordinates at all): the planner may add days.
+        args["more_days_if_needed"] = True
+    if max_hours:
+        args["max_daily_drive_hours"] = max_hours
+    if max_km:
+        args["max_daily_km"] = max_km
+        # The planner also keeps its 6 h a day; a longer km day must not fail on that.
+        if max_km / KM_PER_DRIVING_HOUR > DEFAULT_DRIVE_HOURS:
+            args["max_daily_drive_hours"] = round(max_km / KM_PER_DRIVING_HOUR, 1)
 
     out = [s for s in stops if s["leg"] == "out"]
     back = [s for s in stops if s["leg"] == "back"]
@@ -209,5 +257,9 @@ def form_to_plan_args(form, today=None):
         route = " → ".join([origin["label"], *map(_stop_text, out), dest_text,
                             *map(_stop_text, back), origin["label"]]) + " (turnaround)"
     days_text = f"{num_days} days" + (" (estimated)" if auto_days else "")
+    if max_hours:
+        days_text += f", max {max_hours:g} h driving a day"
+    elif max_km:
+        days_text += f", max {max_km} km driving a day"
     summary = f"Plan a trip: {route}, starting {start.isoformat()}, {days_text}."
     return args, summary
