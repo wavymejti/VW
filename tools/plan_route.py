@@ -405,6 +405,99 @@ def thin_via(waypoints, limit=MAX_DIRECTIONS_WAYPOINTS):
     return out
 
 
+# Drawn lines cross fields, forests and lakes: a pass-through point Google can't reach makes the
+# whole Directions request ZERO_RESULTS (logs/chat.jsonl 24.11-02.12: Šumava, Bayerischer Wald,
+# Schwalmtal...). Such points are found and left out instead of failing the route.
+MAX_DROPPED_VIA = 4          # more bad points than this: the line is not usable, say so
+MAX_VIA_REPAIR_CALLS = 20    # extra Directions calls at most (only when a route already failed): ~6 per bad point
+OFF_ROAD_SHARE_WARN = 0.35   # this share of the line's points left out: tell the user clearly
+
+
+def _is_via(w):
+    return isinstance(w, str) and w.startswith("via:")
+
+
+def _via_point(w):
+    lat, lng = w[4:].split(",")
+    return {"lat": float(lat), "lng": float(lng)}
+
+
+def directions_skipping_bad_via(client, kwargs, max_drops=MAX_DROPPED_VIA, max_calls=MAX_VIA_REPAIR_CALLS,
+                                log_label="directions"):
+    """
+    client.directions(**kwargs), leaving out pass-through points ("via:lat,lng" in
+    kwargs["waypoints"]) that Google can't route through. Stops (other waypoints) always stay.
+
+    Cost: no extra call when the route works. On ZERO_RESULTS: one call without any via point
+    (still nothing: the ends or stops are the problem, give up), then for each bad point a
+    binary search over growing prefixes of the via points (~log2(n) calls) and one call with
+    the rest; at most `max_drops` points left out and `max_calls` extra calls.
+
+    Returns:
+        (directions, dropped): Google's routes ([] if no route) and the via points left out
+        ([{"lat", "lng"}], in drawing order).
+    """
+    waypoints = list(kwargs.get("waypoints") or [])
+    first = client.directions(**kwargs)
+    via_pos = [i for i, w in enumerate(waypoints) if _is_via(w)]
+    if first or not via_pos:
+        return first, []
+
+    calls = 0
+
+    def run(keep):
+        nonlocal calls
+        calls += 1
+        keep = set(keep)
+        wps = [w for i, w in enumerate(waypoints) if not _is_via(w) or i in keep]
+        kw = {k: v for k, v in kwargs.items() if k != "waypoints"}
+        if wps:
+            kw["waypoints"] = wps
+        return client.directions(**kw)
+
+    print(f"[{log_label}] Google ZERO_RESULTS with {len(via_pos)} via point(s), "
+          f"{kwargs.get('origin')} -> {kwargs.get('destination')}: looking for off-road points")
+    if not run([]):
+        print(f"[{log_label}] no route even without the via points")
+        return [], []
+
+    good, rest, dropped = [], list(via_pos), []
+    while rest and len(dropped) < max_drops and calls < max_calls:
+        lo, hi = 0, len(rest)       # good + rest[:lo] routes, good + rest[:hi] does not
+        while hi - lo > 1 and calls < max_calls:
+            mid = (lo + hi) // 2
+            if run(good + rest[:mid]):
+                lo = mid
+            else:
+                hi = mid
+        if hi - lo > 1:
+            break                   # out of calls before the bad point was found
+        dropped.append(rest[hi - 1])
+        good, rest = good + rest[:hi - 1], rest[hi:]
+        if calls >= max_calls:
+            break
+        routed = run(good + rest)
+        if routed:
+            points = [_via_point(waypoints[i]) for i in dropped]
+            print(f"[{log_label}] left out {len(points)} off-road via point(s): {points} ({calls} extra calls)")
+            return routed, points
+    print(f"[{log_label}] gave up after {calls} extra calls, {len(dropped)} bad point(s) found")
+    return [], [_via_point(waypoints[i]) for i in dropped]
+
+
+def off_road_warning(dropped, total):
+    """User-facing note on drawn points left out (None if none were)."""
+    if not dropped:
+        return None
+    n = len(dropped)
+    text = (f"Skipped {n} point{'s' if n > 1 else ''} of the drawn line that "
+            f"{'are' if n > 1 else 'is'} off roads (Google finds no road there).")
+    if total and n / total >= OFF_ROAD_SHARE_WARN:
+        text += (f" That is {n} of {total} points: the route follows the drawing only roughly — "
+                 "redraw it closer to roads if it matters.")
+    return text
+
+
 def _via_for_day(via, legs, day_start, day_end):
     """The drawn pass-through points between this day's start and end, in route order."""
     if not via:
@@ -661,6 +754,12 @@ def plan_route(
 
     if total_route["status"] == "error":
         return total_route
+    if total_route.get("dropped_via"):
+        # Off-road points of a drawn line: left out of the days and of the saved drawing too.
+        bad = {(round(p["lat"], 6), round(p["lng"], 6)) for p in total_route["dropped_via"]}
+        drawn = len(via)
+        via = [p for p in via if (round(p["lat"], 6), round(p["lng"], 6)) not in bad]
+        warnings.append(off_road_warning(total_route["dropped_via"], drawn))
 
     total_duration_hours = total_route["duration_hours"]
     total_distance_km = total_route["distance_km"]
@@ -936,7 +1035,12 @@ def plan_route(
                 directions_kwargs["waypoints"] = [f"{w['lat']},{w['lng']}" for w in day_wps]
                 directions_kwargs["optimize_waypoints"] = True
 
-            day_directions = client.directions(**directions_kwargs)
+            day_directions, day_dropped = directions_skipping_bad_via(
+                client, directions_kwargs, log_label=f"day {day_num}")
+            if day_dropped:
+                bad = {(round(p["lat"], 6), round(p["lng"], 6)) for p in day_dropped}
+                day_via = [p for p in day_via if (round(p["lat"], 6), round(p["lng"], 6)) not in bad]
+                warnings.append(f"Day {day_num}: " + off_road_warning(day_dropped, 0))
             if day_directions:
                 day_route = day_directions[0]
                 day_legs = day_route.get("legs", [])
@@ -1185,7 +1289,7 @@ def _compute_total_route(origin, destination, round_trip=False, waypoints=None,
                         for wp in _normalize_waypoints(return_waypoints, client)]
             optimize = len(wp_list) > 1 and not ordered
                 
-            directions = client.directions(
+            directions, dropped_via = directions_skipping_bad_via(client, dict(
                 origin=f"{origin['lat']},{origin['lng']}",
                 destination=f"{origin['lat']},{origin['lng']}",
                 waypoints=wp_list,
@@ -1193,9 +1297,9 @@ def _compute_total_route(origin, destination, round_trip=False, waypoints=None,
                 departure_time="now",
                 traffic_model="best_guess",
                 optimize_waypoints=optimize
-            )
+            ), log_label="total route")
         else:
-            directions = client.directions(
+            directions, dropped_via = directions_skipping_bad_via(client, dict(
                 origin=f"{origin['lat']},{origin['lng']}",
                 destination=f"{destination['lat']},{destination['lng']}",
                 waypoints=wp_list,
@@ -1203,9 +1307,19 @@ def _compute_total_route(origin, destination, round_trip=False, waypoints=None,
                 departure_time="now",
                 traffic_model="best_guess",
                 optimize_waypoints=optimize
-            )
+            ), log_label="total route")
 
         if not directions:
+            if via_points:
+                print(f"[total route] no route: {len(via_points)} via point(s), "
+                      f"{len(dropped_via)} found off roads before giving up")
+                return {
+                    "status": "error",
+                    "message": ("No route found along the drawn line: too many of its points are off roads "
+                                f"({len(dropped_via)} found so far). Redraw it closer to roads."
+                                if dropped_via else
+                                "No route found between origin and destination."),
+                }
             if normalized_wps:
                 wp_names = ", ".join(w.get("label", "waypoint") for w in normalized_wps)
                 return {
@@ -1234,6 +1348,7 @@ def _compute_total_route(origin, destination, round_trip=False, waypoints=None,
             "distance_km": total_distance_m / 1000,
             "duration_hours": total_duration_s / 3600,
             "legs": legs,
+            "dropped_via": dropped_via,
         }
 
     except Exception as e:

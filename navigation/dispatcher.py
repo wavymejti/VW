@@ -909,10 +909,13 @@ def _handle_add_attraction(arguments):
         return {"status": "error", "message": f"add_attraction failed: {e}"}
 
 
-def _recalculate_day_route(conn, schedule_id, waypoints):
+def _recalculate_day_route(conn, schedule_id, waypoints, report=None):
     """
     Recalculates the day route using Google Directions API and saves it to the database.
     Optimizes intermediate waypoints if there are any.
+    Pass-through ("via") points of a drawn line that Google can't route through are left
+    out (tools.plan_route.directions_skipping_bad_via) and not saved; `report` (a dict, if
+    given) gets "dropped_via": [{"lat", "lng"}] and "warning".
     Returns True if successfully updated.
     """
     import json
@@ -942,8 +945,18 @@ def _recalculate_day_route(conn, schedule_id, waypoints):
             if not any(w.get("type") == "via" for w in intermediates):
                 directions_kwargs["optimize_waypoints"] = True
 
-        directions = client.directions(**directions_kwargs)
-        
+        from tools.plan_route import directions_skipping_bad_via, off_road_warning
+        directions, dropped = directions_skipping_bad_via(client, directions_kwargs, log_label="day route")
+        if dropped:
+            bad = {(round(p["lat"], 6), round(p["lng"], 6)) for p in dropped}
+            n_via = sum(1 for w in waypoints if w.get("type") == "via")
+            waypoints = [w for w in waypoints if not (
+                w.get("type") == "via" and (round(float(w["lat"]), 6), round(float(w["lng"]), 6)) in bad)]
+            intermediates = waypoints[1:-1]
+            if report is not None:
+                report["dropped_via"] = dropped
+                report["warning"] = off_road_warning(dropped, n_via)
+
         if directions:
             route = directions[0]
             legs = route.get("legs", [])
