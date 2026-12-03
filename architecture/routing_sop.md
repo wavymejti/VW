@@ -67,9 +67,24 @@ km, then the least straying, is kept. At most 4 requests and 12 Directions calls
 (off-road repairs included), plus the long-detour check (one call, only when it finds points).
 A straight line costs one call. The points used replace `via_points` for the days and
 `plan_params`. Same drawings on real Google, 3 Dec: Poznań → Berlin 403 → 347 km, Złotniki →
-Venice 1533 → 1091 km, Braniewo → Uvarovo 537 → 268 km, Toruń loop 416 → 368 km, Gdańsk →
-Lithuania across the sea: error → 728 km; no spurs left. Chat changes (`modify_route`), trips
-with stops and round trips still pass every via point (default `fit_drawn_line=False`).
+Venice 1533 → 1091 km, Braniewo → Uvarovo 537 → 268 km, Toruń loop 416 km (zigzags) → 451 km
+around the whole drawn loop (a 382 km route cut its northern lobe by up to 45 km and is not
+taken), Gdańsk → Lithuania across the sea: error → 728 km; no spurs left. Chat changes
+(`modify_route`), trips with stops and round trips still pass every via point (default
+`fit_drawn_line=False`).
+
+**Spurs on a single day** (`directions_without_spurs`, Dec 2026). Each day is asked for on its own
+(from the night before), and a recalculated day (Change this part, another campsite) too, so
+Google can reach a drawn point by an out-and-back spur there even when the whole route did not
+(Bylin → Venezia, 3 Dec: day 3 went up the Zoldo valley past the point to turn round in Forno di
+Zoldo, 369 km / 5.3 h; without the point 290 km / 3.2 h). After a day's directions in
+`plan_route` and in `_recalculate_day_route`, `spur_points` looks for spurs (no call): stretches
+where the way in and out run within 1 km of each other (checked at ¼, ½, ¾ and the whole arm)
+and the turn lies far from the arm's ends (mountain hairpins don't count); the spur's real
+extent is walked out to the junction. A point counts when the route's nearest point to it lies
+on a spur, more than 2 km past its base (a point at the junction on the main road does not).
+Such points are left out and the day is asked for once more; the new route is kept only if
+shorter. Cost: none without a spur, one call with spurs.
 
 ## Re-planning keeps the trip's shape (`modify_route`)
 

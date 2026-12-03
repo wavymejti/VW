@@ -974,6 +974,23 @@ def _recalculate_day_route(conn, schedule_id, waypoints, report=None):
                     report["detour_via"] = [{"lat": w["lat"], "lng": w["lng"]} for w in gone]
                     report["warning"] = " ".join(x for x in (report.get("warning"), detour_warning(gone)) if x)
 
+        # Drawn points reached by an out-and-back spur (a point beside the road): one more call
+        # without them, kept only if shorter (tools.plan_route.directions_without_spurs).
+        if directions and any(w.get("type") == "via" for w in waypoints[1:-1]) \
+                and not directions_kwargs.get("optimize_waypoints"):
+            from tools.plan_route import directions_without_spurs
+            spur_kwargs = {**directions_kwargs, "waypoints": [
+                (f"via:{w['lat']},{w['lng']}" if w.get("type") == "via" else f"{w['lat']},{w['lng']}")
+                for w in waypoints[1:-1]]}
+            directions, spur_gone = directions_without_spurs(client, spur_kwargs, directions, log_label="day route")
+            if spur_gone:
+                gone_keys = {(round(p["lat"], 6), round(p["lng"], 6)) for p in spur_gone}
+                waypoints = [w for w in waypoints if not (
+                    w.get("type") == "via" and (round(float(w["lat"]), 6), round(float(w["lng"]), 6)) in gone_keys)]
+                intermediates = waypoints[1:-1]
+                if report is not None:
+                    report["spur_via"] = spur_gone
+
         if directions:
             route = directions[0]
             legs = route.get("legs", [])

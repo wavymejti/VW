@@ -634,8 +634,12 @@ FIT_PATH_STEP_KM = 1.0         # route resolution for the corridor check
 SPUR_PATH_STEP_KM = 0.5        # route resolution for spurs
 SPUR_MIN_KM = 4.0              # out-and-back at least this long (2 km each way) is a spur
 SPUR_ARMS_KM = (2, 3, 5, 8, 12, 20, 30, 50)
-SPUR_GAP_SHARE = 0.3           # the two arms end at most 30% of their length apart
-SPUR_TIP_KM = 2.0              # the route must actually reach the point (it is the spur's tip)
+SPUR_GAP_SHARE = 0.3           # the two arms stay at most 30% of the distance from the turn apart
+SPUR_GAP_MIN_KM = 1.0          # (at least 1 km allowed: the route is sampled every 0.5 km),
+SPUR_TIP_SHARE = 0.5           # and the turn is at least half an arm away from their ends
+SPUR_ON_KM = 2.0               # a point whose nearest route point is on a spur (past its base, at
+                               # most this far) is reached by it
+SPUR_BASE_KM = 2.0             # the first / last 2 km of a spur are its base on the main road
 
 
 def _km_between(a, b):
@@ -723,10 +727,83 @@ def _distances_to_path_km(points, path):
     return out
 
 
+def _route_spurs(path):
+    """
+    Out-and-back stretches of a route: it turns round and comes back the same way.
+
+    For every route point t and arm length a: the points k km before and after t lie close
+    together for k = a/4, a/2, 3a/4 and a (<= SPUR_GAP_SHARE x k, at least SPUR_GAP_MIN_KM),
+    while t itself is far from the arm's ends (>= SPUR_TIP_SHARE x a) — a long, thin loop.
+    The tip-far condition keeps mountain hairpins out (their ends come close too, but the turn
+    is not far from them).
+
+    Args:
+        path: route points with "km" (_with_km), about SPUR_PATH_STEP_KM apart.
+    Returns:
+        [(lo, hi, length km)]: index range of each spur on the path, longest first, no overlaps.
+    """
+    import bisect
+    kms = [q["km"] for q in path]
+
+    def side_by_side(t, arm):
+        """The way in and the way out run next to each other all along the arm (not only at its
+        ends: around a junction the main road comes close to itself too, e.g. at Longarone)."""
+        for f in (0.25, 0.5, 0.75, 1.0):
+            k = arm * f
+            i = bisect.bisect_right(kms, kms[t] - k) - 1
+            j = bisect.bisect_left(kms, kms[t] + k)
+            if _km_between(path[i], path[j]) > max(SPUR_GAP_SHARE * k, SPUR_GAP_MIN_KM):
+                return False
+        return True
+
+    def extent(t):
+        """How far (km) the way in and out stay together on both sides of the turn t: walked out
+        in SPUR_PATH_STEP_KM steps while they are within SPUR_GAP_MIN_KM. Past the spur's base
+        the main road goes off both ways, so this ends at the junction (not at an arm length)."""
+        k = 0.0
+        while True:
+            nk = k + SPUR_PATH_STEP_KM
+            i = bisect.bisect_right(kms, kms[t] - nk) - 1
+            j = bisect.bisect_left(kms, kms[t] + nk)
+            if i < 0 or j >= len(path) or _km_between(path[i], path[j]) > SPUR_GAP_MIN_KM:
+                return k
+            k = nk
+
+    cands = []
+    for t in range(1, len(path) - 1):
+        found = False
+        for arm in SPUR_ARMS_KM:
+            lo = bisect.bisect_right(kms, kms[t] - arm) - 1
+            hi = bisect.bisect_left(kms, kms[t] + arm)
+            if lo < 0 or hi >= len(path):
+                break
+            a, b = path[lo], path[hi]
+            if not side_by_side(t, arm):
+                continue
+            mid = {"lat": (a["lat"] + b["lat"]) / 2, "lng": (a["lng"] + b["lng"]) / 2}
+            if _km_between(path[t], mid) >= SPUR_TIP_SHARE * arm:
+                found = True
+                break
+        if found:
+            half = extent(t)                 # the real turn gives the longest stretch together
+            if 2 * half >= SPUR_MIN_KM:
+                lo = bisect.bisect_right(kms, kms[t] - half) - 1
+                hi = bisect.bisect_left(kms, kms[t] + half)
+                cands.append((max(lo, 0), min(hi, len(path) - 1), 2 * half))
+    spurs = []
+    for lo, hi, length in sorted(cands, key=lambda c: -c[2]):
+        if all(hi < s_lo or lo > s_hi for s_lo, s_hi, _ in spurs):
+            spurs.append((lo, hi, length))
+    return spurs
+
+
 def spur_points(legs, points):
     """
-    Which of `points` (pass-through points, in route order) the route reaches by an out-and-back
-    spur: it leaves its way to touch the point and comes back the same way. No Google call.
+    Which of `points` (a drawn line's pass-through points) the route reaches by an out-and-back
+    spur: the point lies on a stretch where the route turns round and comes back the same way —
+    at the spur's tip, or on its way in (Google may go past the point to turn round further on:
+    Bylin -> Venezia 3 Dec, the point in the Zoldo valley, the turn 8 km on in Forno di Zoldo).
+    Points near the spur's base on the main road don't count. No Google call.
 
     Returns:
         [(position in points, spur length km)], only spurs of at least SPUR_MIN_KM.
@@ -734,25 +811,59 @@ def spur_points(legs, points):
     path = _with_km(_densify(_route_path(legs), SPUR_PATH_STEP_KM))
     if len(path) < 3 or not points:
         return []
-    found, start = [], 0
+    spurs = [s for s in _route_spurs(path) if s[2] >= SPUR_MIN_KM]
+    if not spurs:
+        return []
+    found = []
     for n, p in enumerate(points):
+        # Where the route comes nearest to the point: a point the route passes anyway (on the
+        # main road, e.g. at the junction where the spur starts) is not the spur's cause.
         coslat = math.cos(math.radians(p["lat"]))
-        j = min(range(start, len(path)),
+        j = min(range(len(path)),
                 key=lambda i: (path[i]["lat"] - p["lat"]) ** 2 + ((path[i]["lng"] - p["lng"]) * coslat) ** 2)
-        start = j
-        if _km_between(p, path[j]) > SPUR_TIP_KM:
-            continue                         # the route doesn't go to this point: not a spur tip
-        spur = 0.0
-        for arm in SPUR_ARMS_KM:
-            lo = next((i for i in range(j, -1, -1) if path[j]["km"] - path[i]["km"] >= arm), None)
-            hi = next((i for i in range(j, len(path)) if path[i]["km"] - path[j]["km"] >= arm), None)
-            if lo is None or hi is None:
+        if _km_between(p, path[j]) > SPUR_ON_KM:
+            continue
+        for lo, hi, length in spurs:
+            if path[j]["km"] - path[lo]["km"] >= SPUR_BASE_KM and path[hi]["km"] - path[j]["km"] >= SPUR_BASE_KM:
+                found.append((n, length))
                 break
-            if _km_between(path[lo], path[hi]) <= SPUR_GAP_SHARE * arm:
-                spur = 2 * arm               # both arms still run side by side: in and out the same way
-        if spur >= SPUR_MIN_KM:
-            found.append((n, spur))
     return found
+
+
+def directions_without_spurs(client, kwargs, directions, log_label="directions"):
+    """
+    After a route with a drawn line's pass-through points ("via:" in kwargs["waypoints"]):
+    leave out the points it reaches by an out-and-back spur (spur_points) and ask Google once
+    more. Stops (other waypoints) always stay. The new route is taken only when it is shorter.
+
+    A day is asked for on its own (from the night before), so Google may reach a point by a
+    spur there even if the whole route did not (Bylin -> Venezia, 3 Dec: day 3 went 24 km up
+    to Forno di Zoldo and back for a point near Longarone). Cost: none without a spur, one call
+    with spurs.
+
+    Returns:
+        (directions, dropped): the route to use and the points left out ([{"lat", "lng"}]).
+    """
+    wps = list(kwargs.get("waypoints") or [])
+    via = [(i, _via_point(w)) for i, w in enumerate(wps) if _is_via(w)]
+    if not directions or not via:
+        return directions, []
+    found = spur_points(directions[0].get("legs") or [], [p for _, p in via])
+    if not found:
+        return directions, []
+    drop = {via[pos][0] for pos, _ in found}
+    rest = [w for i, w in enumerate(wps) if i not in drop]
+    kw = {k: v for k, v in kwargs.items() if k != "waypoints"}
+    if rest:
+        kw["waypoints"] = rest
+    retry = client.directions(**kw)
+    old_km, new_km = _route_km(directions), _route_km(retry)
+    if retry and new_km < old_km:
+        dropped = [via[pos][1] for pos, _ in found]
+        print(f"[{log_label}] left out {len(dropped)} point(s) reached by a spur: {old_km:.0f} -> {new_km:.0f} km")
+        return retry, dropped
+    print(f"[{log_label}] spur point(s) kept: without them {new_km:.0f} km (was {old_km:.0f} km)")
+    return directions, []
 
 
 def fit_line_to_roads(client, kwargs, line, log_label="drawn line"):
@@ -1424,6 +1535,16 @@ def plan_route(
                 bad = {(round(p["lat"], 6), round(p["lng"], 6)) for p in day_dropped}
                 day_via = [p for p in day_via if (round(p["lat"], 6), round(p["lng"], 6)) not in bad]
                 warnings.append(f"Day {day_num}: " + off_road_warning(day_dropped, 0))
+            if day_directions and day_via:
+                # The day on its own may reach a drawn point by an out-and-back spur.
+                spur_kwargs = {**directions_kwargs, "waypoints": (
+                    [f"via:{p['lat']},{p['lng']}" for p in day_via]
+                    + [f"{w['lat']},{w['lng']}" for w in day_wps])}
+                day_directions, day_spur = directions_without_spurs(
+                    client, spur_kwargs, day_directions, log_label=f"day {day_num}")
+                if day_spur:
+                    gone = {(round(p["lat"], 6), round(p["lng"], 6)) for p in day_spur}
+                    day_via = [p for p in day_via if (round(p["lat"], 6), round(p["lng"], 6)) not in gone]
             if day_directions:
                 day_route = day_directions[0]
                 day_legs = day_route.get("legs", [])
