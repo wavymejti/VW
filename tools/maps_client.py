@@ -196,9 +196,58 @@ def place_details_basic(place_id):
     return _to_legacy(resp.json())
 
 
+def no_ferries(avoid):
+    """The Directions `avoid` value with ferries added (str "a|b", a list, or None)."""
+    if not avoid:
+        items = []
+    elif isinstance(avoid, str):
+        items = [a for a in avoid.split("|") if a]
+    else:
+        items = [a for a in avoid if a]
+    return items if "ferries" in items else items + ["ferries"]
+
+
+FERRY_MANEUVERS = ("ferry", "ferry-train")
+
+
+def route_has_ferry(route):
+    """True if a Directions route uses a ferry anywhere (a ferry step or Google's ferry warning)."""
+    if any("ferry" in str(w).lower() for w in route.get("warnings") or []):
+        return True
+    for leg in route.get("legs") or []:
+        for step in leg.get("steps") or []:
+            if step.get("maneuver") in FERRY_MANEUVERS:
+                return True
+            if "ferry" in str(step.get("html_instructions") or "").lower():
+                return True
+    return False
+
+
+class _NoFerryClient(googlemaps.Client):
+    """
+    Google Maps client whose routes never use a ferry (Dec 2026, product decision: a trip is
+    planned by road only). Every Directions request of the app goes through get_client(), so
+    plan_route (whole trip, days, drawn lines), recalculated days, Change this part and Extend
+    are all covered.
+
+    avoid=ferries is only a preference for Google: with no road route it still answers with a
+    ferry (Gdańsk -> Visby, 3 Dec). So a route that uses a ferry anyway is dropped, and with none
+    left the answer is [] — the same as ZERO_RESULTS for the callers (an island gets no route;
+    a drawn point on one is left out as off roads).
+    """
+
+    def directions(self, *args, **kwargs):
+        kwargs["avoid"] = no_ferries(kwargs.get("avoid"))
+        routes = super().directions(*args, **kwargs)
+        kept = [r for r in routes or [] if not route_has_ferry(r)]
+        if routes and not kept:
+            print("[maps] Google's only route uses a ferry: treated as no route")
+        return kept
+
+
 def get_client():
     """
-    Create and return a Google Maps API client.
+    Create and return a Google Maps API client (Directions never use ferries).
 
     Returns:
         googlemaps.Client: Configured Google Maps client.
@@ -213,7 +262,7 @@ def get_client():
         )
     if not maps_allows("routing"):
         raise ValueError(disabled_message())
-    return googlemaps.Client(key=GOOGLE_MAPS_API_KEY)
+    return _NoFerryClient(key=GOOGLE_MAPS_API_KEY)
 
 
 def verify_connection():

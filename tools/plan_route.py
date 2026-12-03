@@ -389,6 +389,9 @@ def _find_overnight_by_setting(lat, lng, setting, radius_km=50):
 
 
 MAX_VIA_POINTS = 20
+# Routes never use a ferry (tools/maps_client.get_client): a place reachable only by sea gets this.
+NO_ROAD_ROUTE_MESSAGE = ("No route found between origin and destination by road (trips never use a "
+                         "ferry, so an island or a place across the sea can't be reached).")
 # A day this much over max_daily_drive_hours (7.5 h at 6 h): re-plan with a day more, if allowed.
 LONG_DAY_FACTOR = 1.25
 MAX_LONG_DAY_RETRIES = 2
@@ -1244,6 +1247,12 @@ def plan_route(
         gone = {(round(p["lat"], 6), round(p["lng"], 6))
                 for p in (total_route.get("dropped_via") or []) + (total_route.get("detour_via") or [])}
         via = [p for p in total_route["fitted_via"] if (round(p["lat"], 6), round(p["lng"], 6)) not in gone]
+        fit = total_route.get("fit") or {}
+        if fit.get("stray_km"):
+            # Parts of the line have no road near them (the sea, without ferries): say how far.
+            warnings.append(
+                f"The route keeps up to {fit['stray_km'] + fit.get('corridor_km', 0):.0f} km away from parts "
+                "of your line: there is no road closer (trips never use a ferry).")
     if total_route.get("dropped_via"):
         # Off-road points of a drawn line: left out of the days and of the saved drawing too.
         bad = {(round(p["lat"], 6), round(p["lng"], 6)) for p in total_route["dropped_via"]}
@@ -1866,8 +1875,7 @@ def _compute_total_route(origin, destination, round_trip=False, waypoints=None,
                     "status": "error",
                     "message": ("No route found along the drawn line: too many of its points are off roads "
                                 f"({len(dropped_via)} found so far). Redraw it closer to roads."
-                                if dropped_via else
-                                "No route found between origin and destination."),
+                                if dropped_via else NO_ROAD_ROUTE_MESSAGE),
                 }
             if normalized_wps:
                 wp_names = ", ".join(w.get("label", "waypoint") for w in normalized_wps)
@@ -1877,8 +1885,7 @@ def _compute_total_route(origin, destination, round_trip=False, waypoints=None,
                 }
             return {
                 "status": "error",
-                "message": "No route found between origin "
-                           "and destination.",
+                "message": NO_ROAD_ROUTE_MESSAGE,
             }
 
         # Extract total distance and duration from the route

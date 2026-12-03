@@ -163,6 +163,18 @@ when such a stop is added.
 - A day with places to visit lists `campsite_km_from_stops`; replies call a campsite
   "near X" only when it is within ~15 km of X.
 - Route waypoints must be geographically logical (no backtracking).
+- **Never a ferry** (product decision, Dec 2026). Every Directions request goes through
+  `tools/maps_client.get_client()`, whose client adds `avoid=ferries` and drops any route that
+  still uses one (a `ferry` / `ferry-train` step, a ferry in the instructions or in Google's
+  warnings): `avoid` is only a preference, and with no road route Google still answers with a
+  ferry (Gdańsk → Visby). A place reachable only by sea gets no route ("…by road (trips never
+  use a ferry…)"); a drawn point on an island is left out as off roads. Why: Ostrowite →
+  Stockholm (tablet, 3 Dec) went over the Gdynia – Karlskrona ferry (10 h 27 min counted as
+  driving) and day 1 ended in the middle of the Baltic; by road it is 1779 km / 18.7 h. A drawn
+  line far from any road gets a warning saying how far the route keeps from it.
+- The Navigate button's Google Maps link (`tools/nav_export.py`) can't forbid ferries (Maps
+  URLs have no avoid option); it passes the day's points, and the GPX file follows the planned
+  ferry-free route.
 
 ## Error Handling
 
