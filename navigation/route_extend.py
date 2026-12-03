@@ -90,6 +90,8 @@ def extend_route(trip_id, stroke, end_label=None, extra_days=None, dest_days=0):
         stays=[{"label": None, "days": dest_days}] if dest_days else None,
         # "Extra days = Auto" is only an estimate: let the planner add days rather than fail.
         more_days_if_needed=auto_days,
+        # The drawn line is a corridor on the main roads, not points to hit (tools/plan_route.py).
+        fit_drawn_line=True,
     )
     if leg.get("status") != "success":
         return {"status": "error", "code": "plan_failed",

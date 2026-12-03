@@ -606,6 +606,257 @@ def off_road_warning(dropped, total):
     return text
 
 
+# ── A drawn line as a corridor, not a list of points to hit (Dec 2026) ──────────
+# Tablet test 3 Dec (logs/chat.jsonl index 189-196): a pass-through point every ~10 km on a
+# finger-drawn line pulled Google off the motorways onto the small roads next to it, with
+# out-and-back spurs to points beside the road: Poznań -> Berlin 403 km / 8.7 h instead of
+# ~270 km / 3 h; 2-14 spurs (2-61 km each) per trip. So for a line drawn on the map:
+#   1. keep only the line's bends (Ramer-Douglas-Peucker, tolerance = the corridor width);
+#   2. ask Google; where the route leaves the corridor around the line, add the line's point
+#      that is farthest off (a few per round) and ask again;
+#   3. a kept point the route reaches by an out-and-back spur is dropped and not used again;
+#   4. of the routes asked for, the best is returned: fewest spur km, then the least straying.
+# A straight line costs one request (as before, but with no points to hit); bends and
+# corrections at most FIT_MAX_ROUTES requests and FIT_MAX_CALLS Directions calls in all
+# (off-road points are still skipped by directions_skipping_bad_via inside a request). The
+# long-detour check in _compute_total_route runs after the fit: one more call, only when it
+# finds such points.
+# Corridor checked on the real routes of index 189-194 (3 Dec): 12 km never settled (every line
+# used all rounds, still on small roads); a finger line is not drawn that precisely.
+FIT_CORRIDOR_SHARE = 0.04      # corridor half-width: 4% of the line's length,
+FIT_CORRIDOR_MIN_KM = 20.0     # at least 20 km (a finger on a map of a country),
+FIT_CORRIDOR_MAX_KM = 40.0     # at most 40 km (a line across Europe)
+FIT_MAX_ROUTES = 4             # Directions requests for one line at most
+FIT_MAX_CALLS = 12             # Directions calls for one line at most, off-road repairs included
+FIT_ADD_PER_ROUND = 3          # line points added per correction round at most
+FIT_SAMPLE_STEP_KM = 5.0       # the line is checked every 5 km at least (more apart on long lines)
+FIT_PATH_STEP_KM = 1.0         # route resolution for the corridor check
+SPUR_PATH_STEP_KM = 0.5        # route resolution for spurs
+SPUR_MIN_KM = 4.0              # out-and-back at least this long (2 km each way) is a spur
+SPUR_ARMS_KM = (2, 3, 5, 8, 12, 20, 30, 50)
+SPUR_GAP_SHARE = 0.3           # the two arms end at most 30% of their length apart
+SPUR_TIP_KM = 2.0              # the route must actually reach the point (it is the spur's tip)
+
+
+def _km_between(a, b):
+    return _haversine_distance(a["lat"], a["lng"], b["lat"], b["lng"])
+
+
+def _flat(p, lat0):
+    """Local plane (km) around latitude lat0 — good for distances of tens of km."""
+    return p["lng"] * 111.32 * math.cos(math.radians(lat0)), p["lat"] * 110.57
+
+
+def _segment_distance_km(p, a, b):
+    """Distance (km) from point p to the segment a-b."""
+    lat0 = (a["lat"] + b["lat"] + p["lat"]) / 3
+    (px, py), (ax, ay), (bx, by) = _flat(p, lat0), _flat(a, lat0), _flat(b, lat0)
+    dx, dy = bx - ax, by - ay
+    seg2 = dx * dx + dy * dy
+    t = 0.0 if seg2 == 0 else max(0.0, min(1.0, ((px - ax) * dx + (py - ay) * dy) / seg2))
+    return math.hypot(px - (ax + t * dx), py - (ay + t * dy))
+
+
+def _densify(points, step_km):
+    """Points along a polyline at most step_km apart ([{"lat", "lng"}], ends kept)."""
+    out = []
+    for a, b in zip(points, points[1:]):
+        out.append({"lat": a["lat"], "lng": a["lng"]})
+        n = int(_km_between(a, b) // step_km)
+        for k in range(1, n + 1):
+            f = k / (n + 1)
+            out.append({"lat": a["lat"] + (b["lat"] - a["lat"]) * f, "lng": a["lng"] + (b["lng"] - a["lng"]) * f})
+    if points:
+        out.append({"lat": points[-1]["lat"], "lng": points[-1]["lng"]})
+    return out
+
+
+def _with_km(points):
+    out, km = [], 0.0
+    for i, p in enumerate(points):
+        if i:
+            km += _km_between(points[i - 1], p)
+        out.append({"lat": p["lat"], "lng": p["lng"], "km": km})
+    return out
+
+
+def _rdp(points, tol_km):
+    """Indices of the points a Ramer-Douglas-Peucker simplification keeps (ends included)."""
+    if len(points) < 3:
+        return list(range(len(points)))
+    keep, stack = {0, len(points) - 1}, [(0, len(points) - 1)]
+    while stack:
+        lo, hi = stack.pop()
+        best, best_d = None, tol_km
+        for i in range(lo + 1, hi):
+            d = _segment_distance_km(points[i], points[lo], points[hi])
+            if d > best_d:
+                best, best_d = i, d
+        if best is not None:
+            keep.add(best)
+            stack += [(lo, best), (best, hi)]
+    return sorted(keep)
+
+
+def line_corridor_km(line):
+    """Half-width (km) of the corridor around a drawn line (line: [{"lat", "lng"}], ends included)."""
+    length = sum(_km_between(a, b) for a, b in zip(line, line[1:]))
+    return max(FIT_CORRIDOR_MIN_KM, min(FIT_CORRIDOR_MAX_KM, FIT_CORRIDOR_SHARE * length))
+
+
+def _distances_to_path_km(points, path):
+    """
+    Distance (km) from each of `points` to the nearest point of the route (path densified to
+    ~1 km, so the error is under 0.5 km). Local flat approximation around each point: only the
+    nearest route points matter, and they are close.
+    """
+    import numpy as np
+    if not path:
+        return [float("inf")] * len(points)
+    lat = np.fromiter((q["lat"] for q in path), float, len(path))
+    lng = np.fromiter((q["lng"] for q in path), float, len(path))
+    out = []
+    for p in points:
+        dx = (lng - p["lng"]) * 111.32 * math.cos(math.radians(p["lat"]))
+        dy = (lat - p["lat"]) * 110.57
+        out.append(float(np.sqrt((dx * dx + dy * dy).min())))
+    return out
+
+
+def spur_points(legs, points):
+    """
+    Which of `points` (pass-through points, in route order) the route reaches by an out-and-back
+    spur: it leaves its way to touch the point and comes back the same way. No Google call.
+
+    Returns:
+        [(position in points, spur length km)], only spurs of at least SPUR_MIN_KM.
+    """
+    path = _with_km(_densify(_route_path(legs), SPUR_PATH_STEP_KM))
+    if len(path) < 3 or not points:
+        return []
+    found, start = [], 0
+    for n, p in enumerate(points):
+        coslat = math.cos(math.radians(p["lat"]))
+        j = min(range(start, len(path)),
+                key=lambda i: (path[i]["lat"] - p["lat"]) ** 2 + ((path[i]["lng"] - p["lng"]) * coslat) ** 2)
+        start = j
+        if _km_between(p, path[j]) > SPUR_TIP_KM:
+            continue                         # the route doesn't go to this point: not a spur tip
+        spur = 0.0
+        for arm in SPUR_ARMS_KM:
+            lo = next((i for i in range(j, -1, -1) if path[j]["km"] - path[i]["km"] >= arm), None)
+            hi = next((i for i in range(j, len(path)) if path[i]["km"] - path[j]["km"] >= arm), None)
+            if lo is None or hi is None:
+                break
+            if _km_between(path[lo], path[hi]) <= SPUR_GAP_SHARE * arm:
+                spur = 2 * arm               # both arms still run side by side: in and out the same way
+        if spur >= SPUR_MIN_KM:
+            found.append((n, spur))
+    return found
+
+
+def fit_line_to_roads(client, kwargs, line, log_label="drawn line"):
+    """
+    A route that keeps to the corridor around a drawn line without having to hit every point
+    of it (see the block comment above FIT_CORRIDOR_SHARE).
+
+    Args:
+        kwargs: the Directions request without the line's points (origin, destination, mode...).
+        line: the drawn line, [{"lat", "lng"}] from origin to destination (ends included).
+    Returns:
+        (directions, kept, dropped, info): Google's routes ([] if none), the line's points the
+        route is asked to pass ([{"lat", "lng"}], in line order), the points left out as off
+        roads, and {"requests", "corridor_km", "spurs": [km], "added": n}.
+    """
+    corridor = line_corridor_km(line)
+    length = sum(_km_between(a, b) for a, b in zip(line, line[1:]))
+    sample_step = max(FIT_SAMPLE_STEP_KM, corridor / 2, length / 400)
+    dense = _densify(line, sample_step)
+    inner = range(1, len(dense) - 1)
+    chosen = set(_rdp(dense, corridor)) & set(inner)
+    if len(chosen) > MAX_VIA_POINTS:            # a very wiggly line: the strongest bends only
+        chosen = set(_rdp(dense, corridor * len(chosen) / MAX_VIA_POINTS)) & set(inner)
+    if len(chosen) > MAX_VIA_POINTS:            # still too many: evenly along the line
+        order = sorted(chosen)
+        chosen = {order[int((k + 0.5) * len(order) / MAX_VIA_POINTS)] for k in range(MAX_VIA_POINTS)}
+    banned, dropped, spurs, added = set(), [], [], 0
+    info = {"requests": 0, "calls": 0, "corridor_km": round(corridor, 1), "spurs": spurs, "added": 0}
+
+    class _Counted:                              # every Directions call counts against FIT_MAX_CALLS
+        def directions(self, **kw):
+            info["calls"] += 1
+            return client.directions(**kw)
+    counted = _Counted()
+
+    # Each answered round: (spur km left, how far the route strays beyond the corridor, points
+    # used, directions, kept points). The best one is returned, not simply the last: a late
+    # round may add points that bring new spurs (Braniewo -> Uvarovo, 3 Dec: 40 and 60 km).
+    rounds = []
+    for rnd in range(FIT_MAX_ROUTES):
+        room_calls = FIT_MAX_CALLS - info["calls"]
+        # A failed request always costs one more call (the check without any point, in
+        # directions_skipping_bad_via), so a new request needs room for two.
+        if rnd and room_calls < 2:
+            break
+        order = sorted(chosen)
+        req = {**kwargs, "waypoints": [f"via:{dense[i]['lat']},{dense[i]['lng']}" for i in order]}
+        if not order:
+            req.pop("waypoints")
+        directions, bad = directions_skipping_bad_via(counted, req, max_calls=max(0, room_calls - 1),
+                                                      log_label=log_label)
+        info["requests"] += 1
+        if bad:
+            bad_keys = {(round(b["lat"], 6), round(b["lng"], 6)) for b in bad}
+            gone = {i for i in order if (round(dense[i]["lat"], 6), round(dense[i]["lng"], 6)) in bad_keys}
+            chosen -= gone
+            banned |= gone
+            dropped += bad
+        if not directions:
+            break                                # no route with these points: keep the rounds so far
+        legs = directions[0].get("legs") or []
+        order = sorted(chosen)
+        found = spur_points(legs, [dense[i] for i in order])
+        path = _densify(_route_path(legs), FIT_PATH_STEP_KM)
+        free = [i for i in inner if i not in chosen and i not in banned]
+        off = sorted(zip(_distances_to_path_km([dense[i] for i in free], path), free), reverse=True)
+        stray = max(0.0, off[0][0] - corridor) if off else 0.0
+        rounds.append((sum(km for _, km in found), stray, len(order), directions, [dense[i] for i in order]))
+        last = rnd == FIT_MAX_ROUTES - 1 or info["calls"] >= FIT_MAX_CALLS
+        if found and not last:
+            for pos, km in found:
+                chosen.discard(order[pos])
+                banned.add(order[pos])
+                spurs.append(round(km, 1))
+            print(f"[{log_label}] {len(found)} spur(s) to the line's points: asking again without them")
+            continue
+        far = [(d, i) for d, i in off if d > corridor]
+        room = MAX_VIA_POINTS - len(chosen)
+        if far and not last and room > 0:
+            picks = []
+            for d, i in far:                     # the worst first, not two next to each other
+                if all(abs(i - j) > 2 for j in picks):
+                    picks.append(i)
+                if len(picks) == min(FIT_ADD_PER_ROUND, room):
+                    break
+            chosen |= set(picks)
+            added += len(picks)
+            print(f"[{log_label}] route up to {far[0][0]:.0f} km off the line (corridor {corridor:.0f} km): "
+                  f"adding {len(picks)} point(s)")
+            continue
+        break
+    info["added"] = added
+    if not rounds:
+        print(f"[{log_label}] no route along the line ({info['calls']} call(s))")
+        return [], [], dropped, info
+    # Fewest spur km first, then the least straying from the corridor, then the fewest points.
+    spur_km, stray, _, directions, kept = min(rounds, key=lambda r: (r[0], r[1], r[2]))
+    info["stray_km"] = round(stray, 1)
+    print(f"[{log_label}] fitted to the line: {len(kept)} point(s), {info['requests']} request(s), "
+          f"{info['calls']} call(s), {len(spurs)} spur(s) dropped, {spur_km:.0f} km of spurs left, "
+          f"{stray:.0f} km beyond the {corridor:.0f} km corridor")
+    return directions, kept, dropped, info
+
+
 def _via_for_day(via, legs, day_start, day_end):
     """The drawn pass-through points between this day's start and end, in route order."""
     if not via:
@@ -682,6 +933,7 @@ def plan_route(
     route_stops=None,
     via_points=None,
     more_days_if_needed=False,
+    fit_drawn_line=False,
     _retry=0,
     _total_route=None,
 ):
@@ -723,6 +975,10 @@ def plan_route(
             driving days when the route needs more than num_days x max_daily_drive_hours,
             instead of failing, and when one day comes out much longer than that
             (LONG_DAY_FACTOR; at most MAX_LONG_DAY_RETRIES more plans).
+        fit_drawn_line (bool): via_points are a line drawn on the map (the start form, extending
+            a trip): the route keeps to a corridor around the line on the main roads instead of
+            passing every point (fit_line_to_roads); the points it was asked to pass replace
+            via_points for the days and the saved drawing. Only without stops / round trip.
         _retry, _total_route: internal (a re-plan with one more day reuses the total route).
 
     Returns:
@@ -864,12 +1120,19 @@ def plan_route(
         # Every stop (also the ones to sleep at) shapes the route, in the user's order.
         total_route = _compute_total_route(origin, destination, round_trip, route_out,
                                            return_waypoints=route_back, ordered=True,
-                                           via_points=via)
+                                           via_points=via, fit_line=bool(fit_drawn_line))
     else:
         total_route = _compute_total_route(origin, destination, round_trip, normalized_waypoints)
 
     if total_route["status"] == "error":
         return total_route
+    if total_route.get("fitted_via") is not None:
+        # A drawn line fitted to the roads: the days and the saved drawing use the points the
+        # route was asked to pass (not the ones left out as off roads or long detours).
+        total_route.setdefault("via_drawn", len(via))
+        gone = {(round(p["lat"], 6), round(p["lng"], 6))
+                for p in (total_route.get("dropped_via") or []) + (total_route.get("detour_via") or [])}
+        via = [p for p in total_route["fitted_via"] if (round(p["lat"], 6), round(p["lng"], 6)) not in gone]
     if total_route.get("dropped_via"):
         # Off-road points of a drawn line: left out of the days and of the saved drawing too.
         bad = {(round(p["lat"], 6), round(p["lng"], 6)) for p in total_route["dropped_via"]}
@@ -1393,18 +1656,24 @@ def plan_route(
 
 
 def _compute_total_route(origin, destination, round_trip=False, waypoints=None,
-                         return_waypoints=None, ordered=False, via_points=None):
+                         return_waypoints=None, ordered=False, via_points=None, fit_line=False):
     """
     Compute the total route between origin and destination
     using Google Maps Directions API.
 
+    fit_line: via_points are a line drawn on the map (start form / extend): the route keeps to
+        a corridor around it instead of passing every point (fit_line_to_roads). Only for a
+        plain line: no stops, not a round trip; otherwise every via point is passed as before.
+
     Returns:
-        dict: Route info with distance_km, duration_hours, and legs.
+        dict: Route info with distance_km, duration_hours, and legs; with fit_line also
+        "fitted_via" (the line's points the route was asked to pass) and "fit".
     """
     if waypoints is None:
         waypoints = []
 
     detour_via = []
+    fitted_via, fit_info = None, None
     try:
         client = get_maps_client()
         normalized_wps = _normalize_waypoints(waypoints, client)
@@ -1432,6 +1701,17 @@ def _compute_total_route(origin, destination, round_trip=False, waypoints=None,
                 traffic_model="best_guess",
                 optimize_waypoints=optimize
             ), log_label="total route")
+        elif fit_line and via_points and not normalized_wps:
+            # A drawn line: a corridor around it, not every point of it (Dec 2026).
+            directions, fitted_via, dropped_via, fit_info = fit_line_to_roads(client, dict(
+                origin=f"{origin['lat']},{origin['lng']}",
+                destination=f"{destination['lat']},{destination['lng']}",
+                mode="driving",
+                departure_time="now",
+                traffic_model="best_guess",
+                optimize_waypoints=False,
+            ), [origin, *via_points, destination], log_label="total route")
+            via_points = fitted_via   # the detour check below looks at these points only
         else:
             directions, dropped_via = directions_skipping_bad_via(client, dict(
                 origin=f"{origin['lat']},{origin['lng']}",
@@ -1458,8 +1738,8 @@ def _compute_total_route(origin, destination, round_trip=False, waypoints=None,
             detour_via = [anchors[i] for i in skipped]
 
         if not directions:
-            if via_points:
-                print(f"[total route] no route: {len(via_points)} via point(s), "
+            if via_points or fitted_via is not None:
+                print(f"[total route] no route: {len(via_points or [])} via point(s), "
                       f"{len(dropped_via)} found off roads before giving up")
                 return {
                     "status": "error",
@@ -1498,6 +1778,7 @@ def _compute_total_route(origin, destination, round_trip=False, waypoints=None,
             "legs": legs,
             "dropped_via": dropped_via,
             "detour_via": detour_via,
+            **({"fitted_via": fitted_via, "fit": fit_info} if fitted_via is not None else {}),
         }
 
     except Exception as e:

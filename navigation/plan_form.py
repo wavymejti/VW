@@ -234,6 +234,8 @@ def form_to_plan_args(form, today=None):
         args["route_stops"] = route_stops
     if via_points:
         args["via_points"] = via_points
+        # A line drawn on the map: a corridor on the main roads, not every point of it.
+        args["fit_drawn_line"] = True
     if dest_days:
         # Full days at the destination (the turnaround on a round trip); part of num_days.
         args["stays"] = [{"label": None, "days": dest_days}]

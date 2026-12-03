@@ -55,6 +55,22 @@ no waypoint optimisation. Each day gets the via points between its start and end
 stored on the day as waypoints of type `via` (never shown) so a recalculation of the day
 (`_recalculate_day_route`) still follows the drawing.
 
+**A line from the start form or "Extend the trip" is a corridor, not points to hit**
+(`fit_drawn_line=True` → `fit_line_to_roads`, Dec 2026). Passing every point (~10 km apart)
+pulled Google off the motorways onto the small roads beside the line, with out-and-back spurs
+to points next to the road (tablet test 3 Dec: Poznań → Berlin 403 km / 8.7 h). Now:
+only the line's bends are kept (Ramer–Douglas–Peucker, tolerance = corridor half-width:
+4% of the line's length, 20–40 km); where Google's route leaves the corridor, the line's
+farthest-off points are added (≤ 3 per round); a point reached by an out-and-back spur
+(≥ 4 km) is dropped and not used again; of the routes asked for, the one with the fewest spur
+km, then the least straying, is kept. At most 4 requests and 12 Directions calls per line
+(off-road repairs included), plus the long-detour check (one call, only when it finds points).
+A straight line costs one call. The points used replace `via_points` for the days and
+`plan_params`. Same drawings on real Google, 3 Dec: Poznań → Berlin 403 → 347 km, Złotniki →
+Venice 1533 → 1091 km, Braniewo → Uvarovo 537 → 268 km, Toruń loop 416 → 368 km, Gdańsk →
+Lithuania across the sea: error → 728 km; no spurs left. Chat changes (`modify_route`), trips
+with stops and round trips still pass every via point (default `fit_drawn_line=False`).
+
 ## Re-planning keeps the trip's shape (`modify_route`)
 
 `plan_route` returns how the route was shaped in `trip.plan_params`
