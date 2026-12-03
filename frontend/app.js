@@ -3420,7 +3420,7 @@ function setDrawMode(mode) {
             ? `From ${d.keepPlan.from} along your trip, then along your line to ${d.keepPlan.to()}`
               + ' · a new trip, days Auto; the current trip stays saved'
             : `Along your line · ${d.via.length} pass-through point${d.via.length === 1 ? '' : 's'}`
-              + (state.currentTrip ? ' · replaces the current route' : '');
+              + (state.currentTrip ? ' · a new trip; the current trip stays saved' : '');
     }
     _showDrawEnds();
     const btn = _drawEl('btn-draw-plan');
