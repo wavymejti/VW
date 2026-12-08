@@ -1201,8 +1201,8 @@ async function loadAttractionsOnMap(tripId, preferences = null) {
     }
 
     try {
-        // Use 80 km sample interval (matches server default) to keep API calls low.
-        let url = `${API_BASE}/api/attractions/${tripId}?limit_per_day=8&sample_every_km=80`;
+        // 50 km samples (server default) — POIs along the whole route, not only near day markers.
+        let url = `${API_BASE}/api/attractions/${tripId}?limit_per_day=8&sample_every_km=50`;
         if (preferences) url += `&preferences=${encodeURIComponent(preferences)}`;
 
         const response = await fetch(url);
@@ -6231,7 +6231,7 @@ async function renderDayAttractionsForModal(tripData, dayNumber) {
 
     if (allAttrs.length === 0 && tripId) {
         try {
-            const res = await fetch(`${API_BASE}/api/attractions/${tripId}?limit_per_day=8&sample_every_km=80`);
+            const res = await fetch(`${API_BASE}/api/attractions/${tripId}?limit_per_day=8&sample_every_km=50`);
             const data = await res.json();
             if (data.status === 'success' && data.attractions_by_day) {
                 const fetchedAttrs = [];
