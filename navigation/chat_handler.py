@@ -324,7 +324,12 @@ def _for_model(result):
         day = {k: v for k, v in d.items()
                if k not in ("route_polyline", "overnight_options", "overnight_camping", "weather")}
         if day.get("waypoints"):
-            day["waypoints"] = [w for w in day["waypoints"] if w.get("type") != "via"]
+            day["waypoints"] = [
+                {**w, "order": idx}
+                for idx, w in enumerate(
+                    w for w in day["waypoints"] if w.get("type") != "via"
+                )
+            ]
         camp = d.get("overnight_camping") or {}
         if camp:
             day["overnight_camping"] = {k: camp.get(k) for k in (
@@ -616,6 +621,23 @@ def _run_tool(session, tc, tool_calls):
             (d.get("day_number"), d.get("waypoints") or [], d.get("route_polyline"))
             for d in tool_result["daily_schedules"]
         ]
+    elif fn_name in ("edit_waypoint", "add_attraction") and tool_result.get("status") == "success":
+        refreshed = None
+        tid = tool_result.get("trip_id") or fn_args.get("trip_id") or session.get("active_trip_id")
+        if tid:
+            try:
+                from tools.trip_store import get_trip_data
+                refreshed = get_trip_data(tid)
+            except Exception:
+                refreshed = None
+        if refreshed and refreshed.get("daily_schedules"):
+            session["last_trip_summary"] = _compact_trip(refreshed)
+            session["last_trip_rows"] = [
+                (d.get("day_number"), d.get("waypoints") or [], d.get("route_polyline"))
+                for d in refreshed["daily_schedules"]
+            ]
+        else:
+            session.pop("last_trip_summary", None)
     if fn_name == "get_trip_summary":
         if tool_result.get("status") == "success" and tool_result.get("daily_schedules"):
             tool_result = _compact_trip(tool_result)

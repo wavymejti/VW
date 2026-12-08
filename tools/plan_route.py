@@ -1231,8 +1231,16 @@ def plan_route(
     if _total_route is not None:
         total_route = _total_route
     elif ordered:
-        # Every stop (also the ones to sleep at) shapes the route, in the user's order.
-        total_route = _compute_total_route(origin, destination, round_trip, route_out,
+        # Every stop (also the ones to sleep at) shapes the route, in the user's order;
+        # include any extra non-route_stops waypoints (e.g. added via modify_route on a drawn trip).
+        route_stop_coords = {
+            (round(p["lat"], 6), round(p["lng"], 6)) for p in (route_out + route_back)
+        }
+        total_out_wps = route_out + [
+            w for w in normalized_waypoints
+            if (round(w["lat"], 6), round(w["lng"], 6)) not in route_stop_coords
+        ]
+        total_route = _compute_total_route(origin, destination, round_trip, total_out_wps,
                                            return_waypoints=route_back, ordered=True,
                                            via_points=via, fit_line=bool(fit_drawn_line))
     else:
@@ -1440,6 +1448,48 @@ def plan_route(
     start = datetime.strptime(start_date, "%Y-%m-%d")
 
     previous_day_end = None
+    full_route_path = _route_path(legs)
+    prev_path_idx = 0
+
+    def _day_guide_line(d_start, d_end, d_via):
+        """Monotonic slice of total-route geometry for a single day (with fallback chain)."""
+        nonlocal prev_path_idx
+        if len(full_route_path) >= 2:
+            cos_s = math.cos(math.radians(d_start["lat"]))
+            s_idx = min(
+                range(prev_path_idx, len(full_route_path)),
+                key=lambda i: (
+                    (full_route_path[i]["lat"] - d_start["lat"]) ** 2
+                    + ((full_route_path[i]["lng"] - d_start["lng"]) * cos_s) ** 2
+                ),
+            )
+            cos_e = math.cos(math.radians(d_end["lat"]))
+            e_idx = min(
+                range(s_idx, len(full_route_path)),
+                key=lambda i: (
+                    (full_route_path[i]["lat"] - d_end["lat"]) ** 2
+                    + ((full_route_path[i]["lng"] - d_end["lng"]) * cos_e) ** 2
+                ),
+            )
+            prev_path_idx = e_idx
+            if e_idx > s_idx:
+                return [d_start, *full_route_path[s_idx:e_idx + 1], d_end]
+        return [d_start, *d_via, d_end]
+
+    def _make_attraction_wp(wp):
+        return {
+            "type": "attraction",
+            "label": wp.get("label", "Waypoint"),
+            "lat": wp["lat"],
+            "lng": wp["lng"],
+            "place_id": wp.get("place_id"),
+            "address": wp.get("address", ""),
+            "rating": wp.get("rating"),
+            "emoji": wp.get("emoji", "📍"),
+            "color": wp.get("color", "#001E50"),
+            "category_label": wp.get("category_label", "Punkt na trasie"),
+            "notes": wp.get("notes"),
+        }
 
     for day_num in range(1, num_days + 1):
         day_date = start + timedelta(days=day_offset[day_num])
@@ -1514,9 +1564,13 @@ def plan_route(
 
         # Get exact directions for this day
         target_end = overnight_camping if overnight_camping else day_end
-        ordered_day_wps = list(day_wps)
+        ordered_day_wps = [_make_attraction_wp(w) for w in day_wps]
         day_via = []
+        mixed_inner = list(ordered_day_wps)
         try:
+            from googlemaps.convert import decode_polyline
+            from navigation.route_stop_add import order_inner_along_line
+
             directions_kwargs = {
                 "origin": f"{day_start['lat']},{day_start['lng']}",
                 "destination": f"{target_end['lat']},{target_end['lng']}",
@@ -1525,35 +1579,54 @@ def plan_route(
                 "traffic_model": "best_guess",
             }
             day_via = _via_for_day(via, legs, day_start, target_end)
-            if len(day_via) + len(day_wps) > MAX_DIRECTIONS_WAYPOINTS:
-                day_via = [p for p in thin_via([{**p, "type": "via"} for p in day_via],
-                                               MAX_DIRECTIONS_WAYPOINTS - len(day_wps))]
+            day_guide = _day_guide_line(day_start, target_end, day_via)
             if day_via:
-                # Drawn line: pass through its points in order; stops (if any) after them
-                # would break the drawing, so they keep Google's order only without via.
-                directions_kwargs["waypoints"] = (
-                    [f"via:{p['lat']},{p['lng']}" for p in day_via]
-                    + [f"{w['lat']},{w['lng']}" for w in day_wps])
-            elif day_wps:
-                directions_kwargs["waypoints"] = [f"{w['lat']},{w['lng']}" for w in day_wps]
+                via_dicts = [
+                    {"type": "via", "label": "via", "lat": p["lat"], "lng": p["lng"]}
+                    for p in day_via
+                ]
+                if ordered_day_wps:
+                    mixed_inner = order_inner_along_line([*via_dicts, *ordered_day_wps], day_guide)
+                else:
+                    mixed_inner = via_dicts
+                if len(mixed_inner) > MAX_DIRECTIONS_WAYPOINTS:
+                    mixed_inner = thin_via(mixed_inner, MAX_DIRECTIONS_WAYPOINTS)
+                # Drawn line + interleaved stops: keep driving order without Google re-ordering.
+                directions_kwargs["waypoints"] = [
+                    (f"via:{w['lat']},{w['lng']}" if w.get("type") == "via" else f"{w['lat']},{w['lng']}")
+                    for w in mixed_inner
+                ]
+            elif ordered_day_wps:
+                mixed_inner = list(ordered_day_wps)
+                directions_kwargs["waypoints"] = [f"{w['lat']},{w['lng']}" for w in mixed_inner]
                 directions_kwargs["optimize_waypoints"] = True
 
             day_directions, day_dropped = directions_skipping_bad_via(
                 client, directions_kwargs, log_label=f"day {day_num}")
             if day_dropped:
                 bad = {(round(p["lat"], 6), round(p["lng"], 6)) for p in day_dropped}
-                day_via = [p for p in day_via if (round(p["lat"], 6), round(p["lng"], 6)) not in bad]
+                mixed_inner = [
+                    w for w in mixed_inner
+                    if not (w.get("type") == "via" and (round(w["lat"], 6), round(w["lng"], 6)) in bad)
+                ]
                 warnings.append(f"Day {day_num}: " + off_road_warning(day_dropped, 0))
-            if day_directions and day_via:
+            if day_directions and any(w.get("type") == "via" for w in mixed_inner):
                 # The day on its own may reach a drawn point by an out-and-back spur.
-                spur_kwargs = {**directions_kwargs, "waypoints": (
-                    [f"via:{p['lat']},{p['lng']}" for p in day_via]
-                    + [f"{w['lat']},{w['lng']}" for w in day_wps])}
+                spur_kwargs = {
+                    **directions_kwargs,
+                    "waypoints": [
+                        (f"via:{w['lat']},{w['lng']}" if w.get("type") == "via" else f"{w['lat']},{w['lng']}")
+                        for w in mixed_inner
+                    ],
+                }
                 day_directions, day_spur = directions_without_spurs(
                     client, spur_kwargs, day_directions, log_label=f"day {day_num}")
                 if day_spur:
                     gone = {(round(p["lat"], 6), round(p["lng"], 6)) for p in day_spur}
-                    day_via = [p for p in day_via if (round(p["lat"], 6), round(p["lng"], 6)) not in gone]
+                    mixed_inner = [
+                        w for w in mixed_inner
+                        if not (w.get("type") == "via" and (round(w["lat"], 6), round(w["lng"], 6)) in gone)
+                    ]
             if day_directions:
                 day_route = day_directions[0]
                 day_legs = day_route.get("legs", [])
@@ -1561,9 +1634,13 @@ def plan_route(
                 day_duration_hours = sum(l["duration"]["value"] for l in day_legs) / 3600
                 route_polyline = day_route["overview_polyline"]["points"]
 
-                if day_wps and day_route.get("waypoint_order"):
+                if directions_kwargs.get("optimize_waypoints") and ordered_day_wps and day_route.get("waypoint_order"):
                     wp_order = day_route["waypoint_order"]
-                    ordered_day_wps = [day_wps[i] for i in wp_order if i < len(day_wps)]
+                    ordered_day_wps = [ordered_day_wps[i] for i in wp_order if i < len(ordered_day_wps)]
+                    mixed_inner = list(ordered_day_wps)
+                elif route_polyline and ordered_day_wps and any(w.get("type") == "via" for w in mixed_inner):
+                    mixed_inner = order_inner_along_line(mixed_inner, decode_polyline(route_polyline))
+                    ordered_day_wps = [w for w in mixed_inner if w.get("type") != "via"]
             else:
                 day_distance_km = total_distance_km / num_days
                 day_duration_hours = total_duration_hours / num_days
@@ -1574,7 +1651,9 @@ def plan_route(
             day_duration_hours = total_duration_hours / num_days
             route_polyline = None
 
-        # Build waypoints for this day
+        ordered_day_wps = [w for w in mixed_inner if w.get("type") != "via"]
+
+        # Build waypoints for this day in the exact driving order sent to Directions
         day_schedule_waypoints = [
             {
                 "order": 1,
@@ -1587,27 +1666,12 @@ def plan_route(
             },
         ]
 
-        for wp in ordered_day_wps:
+        for item in mixed_inner:
+            if item.get("type") == "via" and not via:
+                continue
             day_schedule_waypoints.append({
+                **item,
                 "order": len(day_schedule_waypoints) + 1,
-                "type": "attraction",
-                "label": wp.get("label", "Waypoint"),
-                "lat": wp["lat"],
-                "lng": wp["lng"],
-                "place_id": wp.get("place_id"),
-                "address": wp.get("address", ""),
-                "rating": wp.get("rating"),
-                "emoji": wp.get("emoji", "📍"),
-                "color": wp.get("color", "#001E50"),
-                "category_label": wp.get("category_label", "Punkt na trasie"),
-                "notes": wp.get("notes"),
-            })
-
-        for p in (day_via if via else []):
-            # Kept so a later recalculation of the day follows the drawing (never shown).
-            day_schedule_waypoints.append({
-                "order": len(day_schedule_waypoints) + 1,
-                "type": "via", "label": "via", "lat": p["lat"], "lng": p["lng"],
             })
 
         if overnight_camping:
@@ -1807,20 +1871,42 @@ def _compute_total_route(origin, destination, round_trip=False, waypoints=None,
     try:
         client = get_maps_client()
         normalized_wps = _normalize_waypoints(waypoints, client)
-        wp_list = [f"{wp['lat']},{wp['lng']}" for wp in normalized_wps]
-        # ordered: the user's order (start form), Google must not reorder the stops
-        optimize = len(wp_list) > 1 and not ordered
-        # A drawn line: pass-through points ("via:" = no stop, no extra leg).
-        wp_list += [f"via:{p['lat']},{p['lng']}" for p in (via_points or [])]
+        norm_return_wps = _normalize_waypoints(return_waypoints, client) if round_trip else []
+        extra_rt = (
+            (1 if round_trip and destination["label"] != origin["label"] else 0)
+            + len(norm_return_wps)
+        )
+        out_limit = max(1, MAX_DIRECTIONS_WAYPOINTS - extra_rt)
+        if via_points and normalized_wps:
+            from navigation.route_stop_add import order_inner_along_line
+            guide = [origin, *via_points, destination]
+            mixed_out = order_inner_along_line(
+                [
+                    *[{"lat": p["lat"], "lng": p["lng"], "type": "via"} for p in via_points],
+                    *[{"lat": wp["lat"], "lng": wp["lng"], "type": "stop"} for wp in normalized_wps],
+                ],
+                guide,
+            )
+            if len(mixed_out) > out_limit:
+                mixed_out = thin_via(mixed_out, out_limit)
+            wp_list = [
+                f"via:{w['lat']},{w['lng']}" if w.get("type") == "via" else f"{w['lat']},{w['lng']}"
+                for w in mixed_out
+            ]
+        else:
+            wp_list = [f"{wp['lat']},{wp['lng']}" for wp in normalized_wps]
+            # A drawn line: pass-through points ("via:" = no stop, no extra leg).
+            wp_list += [f"via:{p['lat']},{p['lng']}" for p in (via_points or [])]
+        # ordered or drawn via_points: Google must not reorder the waypoints
+        optimize = len(wp_list) > 1 and not ordered and not via_points
 
         if round_trip:
             # Add destination to waypoints as the turnaround point if it's different from origin
             if destination['label'] != origin['label']:
                 wp_list.append(f"{destination['lat']},{destination['lng']}")
             # Stops on the way home come after the turnaround.
-            wp_list += [f"{wp['lat']},{wp['lng']}"
-                        for wp in _normalize_waypoints(return_waypoints, client)]
-            optimize = len(wp_list) > 1 and not ordered
+            wp_list += [f"{wp['lat']},{wp['lng']}" for wp in norm_return_wps]
+            optimize = len(wp_list) > 1 and not ordered and not via_points
                 
             directions, dropped_via = directions_skipping_bad_via(client, dict(
                 origin=f"{origin['lat']},{origin['lng']}",

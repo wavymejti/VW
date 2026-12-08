@@ -138,7 +138,8 @@ Once a route is planned, the backend injects:
 
 The AI stops asking for trip parameters and handles intents:
 - **Modify Route**: `modify_route` (changing cities, pace, avoiding regions).
-- **Add Attraction**: `add_attraction` (specific POIs).
+- **Add Attraction**: `add_attraction` (specific POIs; interleaved by position along the day's `route_polyline`, including among hidden `via` points).
+- **Edit Waypoint**: `edit_waypoint` (removing, replacing, or moving stops; `waypoint_index` maps to the 0-based visible stops list with `type == "via"` filtered out, hidden `via` points are protected from modification/removal, and `move` interleaves the moved stop into the target day along its `route_polyline`).
 - **Information**: `search_campings` or general knowledge.
 - **New Trip**: Requires explicit user confirmation before overwriting the current plan.
 - **Ambiguous Command**: If the user says "change the camping", the AI must ask "which day?" before calling a tool.

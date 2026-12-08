@@ -53,7 +53,12 @@ A line drawn with a finger on the map (touch screens) arrives as `via_points`: p
 points sent to Directions as `via:lat,lng` (no stop, no extra leg), in drawing order, with
 no waypoint optimisation. Each day gets the via points between its start and end; they are
 stored on the day as waypoints of type `via` (never shown) so a recalculation of the day
-(`_recalculate_day_route`) still follows the drawing.
+(`_recalculate_day_route`) still follows the drawing. Whenever a trip or day mixes intermediate
+stops (`attraction`, `waypoint`) with `via` points — in `plan_route`, `_compute_total_route`,
+`_handle_add_attraction`, `api_add_attraction`, `edit_waypoint(action="move")`, or
+`add_route_stop` — stops are interleaved among the `via` points by their position along the
+route polyline (keeping the `via` points in drawing order) in both the Directions request and
+`daily_schedules.waypoints`.
 
 **A line from the start form or "Extend the trip" is a corridor, not points to hit**
 (`fit_drawn_line=True` → `fit_line_to_roads`, Dec 2026). Passing every point (~10 km apart)

@@ -1310,7 +1310,10 @@ def api_add_attraction():
         engine = get_engine()
         with engine.begin() as conn:
             schedule_row = conn.execute(
-                text("SELECT id, waypoints FROM daily_schedules WHERE trip_id = :tid AND day_number = :day"),
+                text(
+                    "SELECT id, waypoints, route_polyline FROM daily_schedules "
+                    "WHERE trip_id = :tid AND day_number = :day"
+                ),
                 {"tid": trip_id, "day": day_number}
             ).fetchone()
 
@@ -1321,6 +1324,7 @@ def api_add_attraction():
             waypoints = schedule_row[1] or []
             if isinstance(waypoints, str):
                 waypoints = json.loads(waypoints)
+            route_polyline = schedule_row[2] if len(schedule_row) > 2 else None
 
             # Check if this attraction is already in the waypoints for this day
             attr_place_id = attraction.get("place_id")
@@ -1347,9 +1351,12 @@ def api_add_attraction():
                     "notes": "Added from map attractions"
                 }
 
-                if len(waypoints) > 1:
-                    # Insert right before the last waypoint (which is destination/camping)
-                    waypoints = waypoints[:-1] + [new_wp] + waypoints[-1:]
+                is_stay_day = bool(waypoints) and all(
+                    isinstance(w, dict) and w.get("type") == "stay" for w in waypoints
+                )
+                if len(waypoints) > 1 and not is_stay_day:
+                    from navigation.route_stop_add import insert_in_order
+                    waypoints = insert_in_order(waypoints, new_wp, route_polyline)
                 else:
                     waypoints.append(new_wp)
 
