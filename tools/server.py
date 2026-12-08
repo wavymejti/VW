@@ -15,6 +15,7 @@ import sys
 sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import json
+import time
 import subprocess
 from datetime import datetime, timedelta
 from dotenv import load_dotenv
@@ -446,6 +447,7 @@ def api_select_travel_suggestion():
 
 
 from tools.trip_store import _sanitize_for_json, _get_trip_data  # noqa: E402
+from tools.chat_log import log_route_edit  # noqa: E402
 
 # English-only for now (UI, chat replies, Sniffer). APP_ENGLISH_ONLY=0 brings PL/DE back.
 ENGLISH_ONLY = os.getenv("APP_ENGLISH_ONLY", "1") != "0"
@@ -470,6 +472,90 @@ def api_get_trip(trip_id):
         return jsonify({"status": "error", "message": "Trip not found"}), 404
 
     return jsonify({"status": "success", "trip_data": trip_data})
+
+
+# ── Send a day to navigation (Google Maps link / GPX) ─────────
+from tools.nav_export import (  # noqa: E402
+    NavExportError, day_gpx, day_nav_points, find_day, google_maps_url,
+    load_trip_for_nav, trip_gpx, MAPS_MAX_WAYPOINTS,
+)
+
+
+def _nav_owned_trip(trip_id):
+    """(trip, None) for the logged-in user's own trip, else (None, error response)."""
+    user_id = session.get("user_id")
+    if not user_id:
+        return None, (jsonify({"status": "error", "message": "Not authenticated"}), 401)
+    trip = load_trip_for_nav(trip_id)
+    # Someone else's trip looks the same as a missing one.
+    if not trip or str(trip.get("user_id")) != str(user_id):
+        return None, (jsonify({"status": "error", "message": "Trip not found"}), 404)
+    return trip, None
+
+
+def _nav_owned_day(trip_id, day_number):
+    trip, err = _nav_owned_trip(trip_id)
+    if err:
+        return None, None, err
+    day = find_day(trip, day_number)
+    if not day:
+        return None, None, (jsonify({"status": "error", "message": "Day not found"}), 404)
+    return trip, day, None
+
+
+def _gpx_response(xml, filename):
+    resp = Response(xml, mimetype="application/gpx+xml")
+    resp.headers["Content-Disposition"] = f'attachment; filename="{filename}"'
+    return resp
+
+
+@app.route("/api/trip/<trip_id>/day/<int:day_number>/nav", methods=["GET"])
+def api_day_nav(trip_id, day_number):
+    """Google Maps directions link for one day (+ how many waypoints made it into the link)."""
+    trip, day, err = _nav_owned_day(trip_id, day_number)
+    if err:
+        return err
+    try:
+        max_wp = max(0, min(int(request.args.get("max_waypoints", MAPS_MAX_WAYPOINTS)), MAPS_MAX_WAYPOINTS))
+    except ValueError:
+        max_wp = MAPS_MAX_WAYPOINTS
+    try:
+        url = google_maps_url(day, max_waypoints=max_wp)
+        pts = day_nav_points(day, max_stops=max_wp)
+    except NavExportError as e:
+        return jsonify({"status": "error", "message": str(e)}), 400
+    return jsonify({
+        "status": "success",
+        "google_maps_url": url,
+        "waypoints_used": len(pts["stops"]),
+        "waypoints_dropped": len(pts["dropped"]),
+    })
+
+
+@app.route("/api/trip/<trip_id>/day/<int:day_number>/gpx", methods=["GET"])
+def api_day_gpx(trip_id, day_number):
+    """GPX file (waypoints + full route track) for one day."""
+    trip, day, err = _nav_owned_day(trip_id, day_number)
+    if err:
+        return err
+    try:
+        xml = day_gpx(trip, day)
+    except NavExportError as e:
+        return jsonify({"status": "error", "message": str(e)}), 400
+    return _gpx_response(xml, f"vw-trip-day-{day_number}.gpx")
+
+
+@app.route("/api/trip/<trip_id>/gpx", methods=["GET"])
+def api_trip_gpx(trip_id):
+    """GPX file for the whole trip (a track segment per driving day)."""
+    trip, err = _nav_owned_trip(trip_id)
+    if err:
+        return err
+    try:
+        xml = trip_gpx(trip)
+    except NavExportError as e:
+        return jsonify({"status": "error", "message": str(e)}), 400
+    return _gpx_response(xml, "vw-trip.gpx")
 
 
 _MAX_CHAT_SESSIONS = 200
@@ -529,6 +615,99 @@ def get_chat_session(user_id=None, trip_id=None, lang="pl", conversation_id=None
 
     sess["_key"] = key
     return sess
+
+
+# ── A loaded trip comes back with its conversation ─────────────
+# The model gets the last 30 messages (tokens); the chat panel shows up to 100 — enough
+# to scroll back through a trip's planning without sending a huge history.
+_TRIP_CHAT_FOR_MODEL = 30
+_TRIP_CHAT_FOR_UI = 100
+
+
+def _owned_trip(trip_id, user_id):
+    """{"id", "title"} of the user's own trip, or None (missing, someone else's, not a UUID)."""
+    if not trip_id or not user_id:
+        return None
+    try:
+        uuid.UUID(str(trip_id))
+        uuid.UUID(str(user_id))
+    except ValueError:
+        return None
+    with get_engine().connect() as conn:
+        row = conn.execute(
+            text("SELECT id, title FROM trips WHERE id = :tid AND user_id = :uid"),
+            {"tid": str(trip_id), "uid": str(user_id)},
+        ).fetchone()
+    return {"id": str(row[0]), "title": row[1]} if row else None
+
+
+def _trip_chat_messages(trip_id, limit=_TRIP_CHAT_FOR_UI):
+    """The trip's last `limit` user / assistant messages, oldest first."""
+    with get_engine().connect() as conn:
+        rows = conn.execute(
+            text("SELECT role, content, created_at FROM chat_messages "
+                 "WHERE trip_id = :tid AND role IN ('user', 'assistant') "
+                 "ORDER BY created_at DESC LIMIT :n"),
+            {"tid": str(trip_id), "n": int(limit)},
+        ).fetchall()
+    from navigation.chat_handler import _parse_slot_state
+    # Older assistant messages were stored with the <slot_state> block: show what the user saw.
+    return [{"role": r[0],
+             "content": _parse_slot_state(r[1])[0] if r[0] == "assistant" else r[1],
+             "created_at": r[2].isoformat() if hasattr(r[2], "isoformat") else r[2]}
+            for r in reversed(rows)]
+
+
+def _pin_trip_to_chat(chat, trip_id):
+    """
+    Make `trip_id` the chat's trip: its last messages replace the conversation the model
+    sees (after the system prompt), the half-filled planning slots are dropped, and the
+    trip becomes the active one (here and in the Flask session).
+
+    Returns:
+        list: the trip's messages for the chat panel (up to _TRIP_CHAT_FOR_UI).
+    """
+    messages = _trip_chat_messages(trip_id, _TRIP_CHAT_FOR_UI)
+    history = chat.get("history") or []
+    system = []
+    for m in history:
+        if m.get("role") != "system":
+            break
+        system.append(m)
+    chat["history"] = system + [{"role": m["role"], "content": m["content"]}
+                                for m in messages[-_TRIP_CHAT_FOR_MODEL:]]
+    chat["active_trip_id"] = trip_id
+    chat["trip_id"] = trip_id
+    chat["slot_state"] = None
+    # A summary of another trip must not answer get_trip_summary for this one.
+    chat.pop("last_trip_summary", None)
+    chat.pop("last_trip_rows", None)
+    session["active_trip_id"] = trip_id
+    return messages
+
+
+@app.route("/api/chat/open_trip", methods=["POST"])
+def api_chat_open_trip():
+    """
+    A trip loaded from Trips becomes the trip of this chat (conversation_id), and comes
+    back with its conversation: {status, trip_id, title, messages: [{role, content,
+    created_at}]} — the last _TRIP_CHAT_FOR_UI messages (the model gets the last
+    _TRIP_CHAT_FOR_MODEL of them).
+    """
+    user_id = session.get("user_id")
+    if not user_id:
+        return jsonify({"status": "error", "message": "Not authenticated"}), 401
+    data = request.get_json(silent=True) or {}
+    trip_id = str(data.get("trip_id") or "").strip()
+    trip = _owned_trip(trip_id, user_id)
+    if not trip:
+        return jsonify({"status": "error", "message": "Trip not found"}), 404
+    conversation_id = str(data.get("conversation_id") or "").strip()[:64] or None
+    chat = get_chat_session(user_id=user_id, trip_id=trip["id"], lang=_lang(data.get("lang")),
+                            conversation_id=conversation_id)
+    messages = _pin_trip_to_chat(chat, trip["id"])
+    return jsonify({"status": "success", "trip_id": trip["id"], "title": trip["title"],
+                    "messages": messages})
 
 
 # ── App version (shown subtly in the nav rail) ────────────────
@@ -668,7 +847,8 @@ def api_reverse_location():
     lng = data.get("lng")
     lang = _lang(data.get("lang"))
 
-    result = reverse_geocode_coordinates(lat, lng, lang=lang)
+    near = data.get("near") if isinstance(data.get("near"), dict) else None
+    result = reverse_geocode_coordinates(lat, lng, lang=lang, near=near)
     return jsonify(result)
 
 
@@ -698,8 +878,15 @@ def api_chat():
     active_trip_id = session.get("active_trip_id")
     chat = get_chat_session(user_id=user_id, trip_id=active_trip_id, lang=lang,
                             conversation_id=conversation_id)
+    # The trip shown on the page (loaded from Trips) — after a server restart the chat
+    # session is new and wouldn't know it. Only the user's own trip is pinned.
+    shown_trip_id = str(data.get("active_trip_id") or "").strip() or None
+    if user_id and shown_trip_id and shown_trip_id != chat.get("active_trip_id") \
+            and _owned_trip(shown_trip_id, user_id):
+        _pin_trip_to_chat(chat, shown_trip_id)
+        active_trip_id = shown_trip_id
     if conversation_id:
-        # A fresh conversation only knows the trips planned in it.
+        # A fresh conversation only knows the trips planned (or loaded) in it.
         active_trip_id = chat.get("active_trip_id")
     print(f"[api_chat] user_id={user_id!r} conv={conversation_id!r} lang={lang!r} active_trip_id={active_trip_id!r} msg={user_message[:30]!r} loc={user_location!r}")
     chat["lang"] = lang
@@ -736,6 +923,20 @@ def api_plan_form():
     form = data.get("form") or {}
     lang = _lang(data.get("lang"))
     user_id = session.get("user_id")
+
+    # A line drawn from a point on the user's saved trip ("New route", keep the trip's start):
+    # the new trip starts where that one did and follows it to the line (plan_form.keep_trip_start).
+    keep_id = form.get("keep_trip_id") if (form.get("mode") or "").strip().lower() == "drawn" else None
+    if keep_id:
+        from navigation.plan_form import keep_trip_start, FormError
+        from tools.plan_route import load_plan_params
+        if not _owned_trip(keep_id, user_id):
+            return jsonify({"status": "error", "message": "Trip not found"}), 404
+        try:
+            form = keep_trip_start(form, _get_trip_data(keep_id) or {}, load_plan_params(keep_id))
+        except FormError as e:
+            return jsonify({"status": "error", "message": str(e)}), 400
+
     conversation_id = (data.get("conversation_id") or "").strip()[:64] or None
     chat = get_chat_session(user_id=user_id, trip_id=None, lang=lang,
                             conversation_id=conversation_id)
@@ -753,12 +954,18 @@ def api_plan_form():
 
 @app.route("/api/chat/history", methods=["GET"])
 def api_chat_history():
-    """Get stored chat history for the logged-in user or active trip."""
+    """Get stored chat history for the logged-in user or active trip (the user's own only)."""
     user_id = session.get("user_id")
     trip_id = request.args.get("trip_id") or session.get("active_trip_id")
 
+    if trip_id and not user_id:
+        if request.args.get("trip_id"):
+            return jsonify({"status": "error", "message": "Not authenticated"}), 401
+        trip_id = None  # an anonymous chat's trip: never saved, so no messages
     if not user_id and not trip_id:
         return jsonify({"status": "success", "messages": []})
+    if trip_id and not _owned_trip(trip_id, user_id):
+        return jsonify({"status": "error", "message": "Trip not found"}), 404
 
     try:
         engine = get_engine()
@@ -883,6 +1090,14 @@ def api_select_camping():
     return jsonify({"status": "success", "message": "Camping selected and route updated.", "trip_data": trip_data})
 
 
+def _trip_before_edit(trip_id):
+    """The trip as it is before a map edit, for the route_edit log line (never raises)."""
+    try:
+        return _get_trip_data(trip_id) if trip_id else None
+    except Exception:
+        return None
+
+
 @app.route("/api/reshape_route", methods=["POST"])
 def api_reshape_route():
     """
@@ -901,12 +1116,18 @@ def api_reshape_route():
     if not isinstance(stroke, list) or len(stroke) > 40:
         return jsonify({"status": "error", "code": "bad_line", "message": "Invalid line."}), 400
     trip_id = data.get("trip_id") or session.get("active_trip_id")
+    before, t0 = _trip_before_edit(trip_id), time.time()
     try:
         result = reshape_route(trip_id, stroke)
     except Exception as e:
-        return jsonify({"status": "error", "code": "failed",
-                        "message": f"The route could not be changed: {e}"}), 500
-    if result.get("status") != "success":
+        result = {"status": "error", "code": "failed", "message": f"The route could not be changed: {e}"}
+        log_route_edit("reshape", session.get("user_id"), trip_id, stroke, result, time.time() - t0,
+                       before=before, http_status=500, error=repr(e))
+        return jsonify(result), 500
+    ok = result.get("status") == "success"
+    log_route_edit("reshape", session.get("user_id"), trip_id, stroke, result, time.time() - t0,
+                   before=before, http_status=200 if ok else 400)
+    if not ok:
         return jsonify(result), 400
 
     # Tell the chat, so the next messages know the route changed.
@@ -938,13 +1159,19 @@ def api_extend_route():
     if not isinstance(stroke, list) or len(stroke) > 40:
         return jsonify({"status": "error", "code": "bad_line", "message": "Invalid line."}), 400
     trip_id = data.get("trip_id") or session.get("active_trip_id")
+    before, t0 = _trip_before_edit(trip_id), time.time()
     try:
         result = extend_route(trip_id, stroke, end_label=data.get("end_label"),
                               extra_days=data.get("extra_days"), dest_days=data.get("dest_days") or 0)
     except Exception as e:
-        return jsonify({"status": "error", "code": "failed",
-                        "message": f"The trip could not be extended: {e}"}), 500
-    if result.get("status") != "success":
+        result = {"status": "error", "code": "failed", "message": f"The trip could not be extended: {e}"}
+        log_route_edit("extend", session.get("user_id"), trip_id, stroke, result, time.time() - t0,
+                       before=before, http_status=500, error=repr(e))
+        return jsonify(result), 500
+    ok = result.get("status") == "success"
+    log_route_edit("extend", session.get("user_id"), trip_id, stroke, result, time.time() - t0,
+                   before=before, http_status=200 if ok else 400)
+    if not ok:
         return jsonify(result), 400
 
     conversation_id = (data.get("conversation_id") or "").strip()[:64] or None
@@ -960,10 +1187,10 @@ def api_extend_route():
 @app.route("/api/route_stops", methods=["POST"])
 def api_route_stops():
     """
-    Where and when to stop for fuel / EV charging / lunch along the current trip.
+    Where and when to stop for fuel / EV charging / food along the current trip.
 
     Body: {"trip_id", "kind": "fuel" | "ev_charging" | "restaurant", "vehicle", "departure",
-           "day_number" (optional), "conversation_id"}. Places come from Google Places
+           "day_number" (optional), "query" / "near" / "at" (optional), "conversation_id"}. Places come from Google Places
     (basic fields only). Unsaved trips use the route planned in this chat.
     """
     from tools.route_stops import plan_route_stops, schedules_from_rows
@@ -983,7 +1210,7 @@ def api_route_stops():
     vehicle = data.get("vehicle") or remembered_vehicle(session.get("user_id")) or "diesel"
     result = plan_route_stops(schedules, data.get("kind"), vehicle,
                               data.get("departure") or "09:00", data.get("day_number"),
-                              query=data.get("query"))
+                              query=data.get("query"), near=data.get("near"), at=data.get("at"))
     result["saved_trip"] = bool(trip)
     from tools import mapillary_client
     result["photos"] = mapillary_client.available()
@@ -1032,7 +1259,7 @@ def api_place_photo():
 
 @app.route("/api/add_route_stop", methods=["POST"])
 def api_add_route_stop():
-    """Put a fuel / charging / lunch place on its day: {"trip_id", "day_number", "kind", "place", "eta"}."""
+    """Put a fuel / charging / food place on its day: {"trip_id", "day_number", "kind", "place", "eta"}."""
     from navigation.route_stop_add import add_route_stop
 
     data = request.get_json() or {}
@@ -1083,7 +1310,10 @@ def api_add_attraction():
         engine = get_engine()
         with engine.begin() as conn:
             schedule_row = conn.execute(
-                text("SELECT id, waypoints FROM daily_schedules WHERE trip_id = :tid AND day_number = :day"),
+                text(
+                    "SELECT id, waypoints, route_polyline FROM daily_schedules "
+                    "WHERE trip_id = :tid AND day_number = :day"
+                ),
                 {"tid": trip_id, "day": day_number}
             ).fetchone()
 
@@ -1094,6 +1324,7 @@ def api_add_attraction():
             waypoints = schedule_row[1] or []
             if isinstance(waypoints, str):
                 waypoints = json.loads(waypoints)
+            route_polyline = schedule_row[2] if len(schedule_row) > 2 else None
 
             # Check if this attraction is already in the waypoints for this day
             attr_place_id = attraction.get("place_id")
@@ -1120,9 +1351,12 @@ def api_add_attraction():
                     "notes": "Added from map attractions"
                 }
 
-                if len(waypoints) > 1:
-                    # Insert right before the last waypoint (which is destination/camping)
-                    waypoints = waypoints[:-1] + [new_wp] + waypoints[-1:]
+                is_stay_day = bool(waypoints) and all(
+                    isinstance(w, dict) and w.get("type") == "stay" for w in waypoints
+                )
+                if len(waypoints) > 1 and not is_stay_day:
+                    from navigation.route_stop_add import insert_in_order
+                    waypoints = insert_in_order(waypoints, new_wp, route_polyline)
                 else:
                     waypoints.append(new_wp)
 
@@ -1156,7 +1390,7 @@ def api_add_attraction():
 def _route_fingerprint(trip_id):
     """
     Short hash of the trip's shape: each day's end point (~1 km) and length (10 km steps).
-    New days, a moved night or a redrawn stretch change it; a fuel or lunch stop added to a
+    New days, a moved night or a redrawn stretch change it; a fuel or food stop added to a
     day doesn't, so it doesn't trigger new (paid) attraction searches.
     """
     import hashlib

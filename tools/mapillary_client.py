@@ -1,7 +1,7 @@
 """
 Street-level photo of a place from Mapillary (free, also for commercial use; images CC-BY-SA).
 
-Used for fuel / charging / lunch stops instead of Google Places photos (which are billed).
+Used for fuel / charging / food stops instead of Google Places photos (which are billed).
 The photo is taken from the street near the place, so it is picked to face the place:
 a 360° panorama or an image whose camera points towards it, newer and nearer first.
 

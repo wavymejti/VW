@@ -18,8 +18,13 @@ const state = {
     userLocation: null,          // { lat, lng, name, city, country, address }
     locationLoading: false,      // Geolocation query in progress
     campingMarkers: [],          // Camping location markers
-    attractionMarkers: [],       // POI attraction markers (separate layer)
-    attractionsVisible: true,    // Whether the attractions layer is shown
+    attractionMarkers: [],       // Suggested highlights from /api/attractions (layer 'highlight')
+    routePlaceMarkers: [],       // Places the user saved on the route (layer 'place'), never hidden with highlights
+    attractionsVisible: false,   // Highlights layer shown? Off until the user asks (legend / Highlights / Top 8)
+    // Map legend toggles, per page session. 'highlight' mirrors attractionsVisible.
+    mapLayers: { highlight: false, campsite: true, place: true, photo: true },
+    highlightsLoadedFor: null,   // trip id whose suggestions are on the map (null: not fetched yet)
+    highlightsLoading: null,     // in-flight load promise, so double clicks don't fetch twice
     top5Attractions: [],         // Current Top 8 POIs on route
     allSortedAttractions: [],    // Full sorted list of all POIs on route
     rawAttractionsList: [],      // Raw unsorted list of POIs
@@ -252,8 +257,10 @@ function initGoogleMap() {
 
     const btnTopAttrs = document.getElementById('btn-top-attractions');
     if (btnTopAttrs) {
-        btnTopAttrs.addEventListener('click', openTop5AttractionsModal);
+        btnTopAttrs.addEventListener('click', openTopHighlights);
     }
+
+    initMapLegendToggles();
 
     const closeTopBtn = document.getElementById('top-attractions-close');
     if (closeTopBtn) {
@@ -302,6 +309,7 @@ function clearMapOverlays() {
     }
     // Also clear attraction markers when the full route is redrawn
     clearAttractionMarkers();
+    clearRoutePlaceMarkers();
 }
 
 function clearCampingMarkers() {
@@ -309,26 +317,122 @@ function clearCampingMarkers() {
     state.campingMarkers = [];
 }
 
+// Suggested highlights only; the user's saved places (routePlaceMarkers) stay.
 function clearAttractionMarkers() {
     state.attractionMarkers.forEach(m => m.setMap(null));
     state.attractionMarkers = [];
+    state.highlightsLoadedFor = null;
     const badge = document.getElementById('attractions-count-badge');
     if (badge) badge.style.display = 'none';
-    const btn = document.getElementById('btn-toggle-attractions');
-    if (btn) btn.classList.remove('active');
 }
+
+function clearRoutePlaceMarkers() {
+    state.routePlaceMarkers.forEach(m => m.setMap(null));
+    state.routePlaceMarkers = [];
+}
+
+// ── Map layers (legend toggles) ──────────────────────────────
+// Each toggleable marker carries marker._layer: 'highlight' | 'campsite' | 'place' | 'photo'.
+// Start/End, route lines and D1.. day markers have no _layer and always show.
+function isMapLayerVisible(layer) {
+    return !layer || state.mapLayers[layer] !== false;
+}
+
+function _mapForLayer(layer) {
+    return isMapLayerVisible(layer) ? state.map : null;
+}
+
+function _layeredMarkers() {
+    return [].concat(state.markers, state.attractionMarkers, state.routePlaceMarkers, state.campingMarkers);
+}
+
+function setMapLayerVisible(layer, visible) {
+    if (!(layer in state.mapLayers)) return;
+    visible = !!visible;
+    state.mapLayers[layer] = visible;
+    if (layer === 'highlight') state.attractionsVisible = visible;
+    _layeredMarkers().forEach(m => {
+        if (m && m._layer === layer && m.setMap) m.setMap(visible ? state.map : null);
+    });
+    syncMapLayerControls();
+}
+window.setMapLayerVisible = setMapLayerVisible;
+
+function syncMapLayerControls() {
+    document.querySelectorAll('#map-legend .legend-toggle[data-layer]').forEach(el => {
+        el.setAttribute('aria-pressed', isMapLayerVisible(el.dataset.layer) ? 'true' : 'false');
+    });
+    const btn = document.getElementById('btn-toggle-attractions');
+    if (btn) btn.classList.toggle('active', !!state.mapLayers.highlight);
+}
+
+// Fetch suggestions for the current trip once (Google Places costs money), then reuse them.
+async function ensureHighlightsLoaded() {
+    const tripId = state.currentTrip && state.currentTrip.trip && state.currentTrip.trip.id;
+    if (!tripId) return false;
+    if (state.highlightsLoadedFor === tripId) return true;
+    if (!state.highlightsLoading) {
+        state.highlightsLoading = loadAttractionsOnMap(tripId)
+            .finally(() => { state.highlightsLoading = null; });
+    }
+    await state.highlightsLoading;
+    return state.highlightsLoadedFor === tripId;
+}
+
+// Show / hide suggested highlights. Turning them on loads them the first time.
+async function setHighlightsVisible(visible) {
+    if (visible) {
+        setMapLayerVisible('highlight', true);   // pressed at once; markers appear when loaded
+        await ensureHighlightsLoaded();
+        // the user may have switched it off again while loading
+        setMapLayerVisible('highlight', state.mapLayers.highlight);
+    } else {
+        setMapLayerVisible('highlight', false);
+    }
+}
+window.setHighlightsVisible = setHighlightsVisible;
+
+async function toggleMapLegendLayer(layer) {
+    if (layer === 'highlight') {
+        await setHighlightsVisible(!state.mapLayers.highlight);   // no Top 8 modal from the legend
+    } else {
+        setMapLayerVisible(layer, !isMapLayerVisible(layer));
+    }
+}
+window.toggleMapLegendLayer = toggleMapLegendLayer;
+
+function initMapLegendToggles() {
+    document.querySelectorAll('#map-legend .legend-toggle[data-layer]').forEach(el => {
+        el.addEventListener('click', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            toggleMapLegendLayer(el.dataset.layer);
+        });
+    });
+    syncMapLayerControls();
+}
+
+// Top 8 button: load the suggestions if needed and open the list; the map layer stays as it is.
+async function openTopHighlights() {
+    await ensureHighlightsLoaded();
+    openTop5AttractionsModal();
+}
+window.openTopHighlights = openTopHighlights;
 
 function addMarker(lat, lng, title, icon, label, photoUrl = null, photoId = null, isDraggable = true, placeId = null) {
     if (!state.map) return null;
+    // Night campsites belong to the legend's Campsite layer; Start / End ('A' / 'B') always show
+    const layer = label === '🏕️' ? 'campsite' : null;
     const marker = new google.maps.Marker({
         position: { lat, lng },
-        map: state.map,
+        map: _mapForLayer(layer),
         title: title,
         label: label || undefined,
         draggable: isDraggable,
         icon: icon ? { url: icon, scaledSize: new google.maps.Size(32, 32) } : undefined,
         animation: google.maps.Animation.DROP,
     });
+    if (layer) marker._layer = layer;
 
     let displayPhotoUrl = photoUrl;
     if (displayPhotoUrl && displayPhotoUrl.includes('/.tmp/uploads/')) {
@@ -753,30 +857,21 @@ function displayTripOnMap(tripData) {
         state.allSortedAttractions = sortAttractionsList(savedAttractions, state.topSortMode || 'reviews');
         state.top5Offset = 0;
         state.top5Attractions = state.allSortedAttractions.slice(0, 8);
-        state.attractionsVisible = true;
 
+        // The user's own places: legend "Place on the route", not the suggestions layer
         savedAttractions.forEach((attrObj, i) => {
-            const marker = _createAttractionMarker(attrObj, (attrObj.day_number || 1) - 1, i);
+            const marker = _createAttractionMarker(attrObj, (attrObj.day_number || 1) - 1, i, 'place');
             if (marker) {
                 marker._attrData = attrObj;
-                state.attractionMarkers.push(marker);
+                state.routePlaceMarkers.push(marker);
             }
         });
-
-        const badge = document.getElementById('attractions-count-badge');
-        if (badge) {
-            badge.textContent = savedAttractions.length;
-            badge.style.display = 'inline-flex';
-        }
-        const btnTop = document.getElementById('btn-top-attractions');
-        if (btnTop) {
-            btnTop.style.display = 'inline-flex';
-        }
-        const btnToggle = document.getElementById('btn-toggle-attractions');
-        if (btnToggle) {
-            btnToggle.classList.add('active');
-        }
     }
+    // Suggestions are not fetched yet, so their count is unknown: keep Top 8 reachable (it loads
+    // them on click); a load that finds nothing hides it again.
+    const btnTopAttrs = document.getElementById('btn-top-attractions');
+    if (btnTopAttrs && trip && trip.id) btnTopAttrs.style.display = 'inline-flex';
+    syncMapLayerControls();
 
     if (daily_schedules && daily_schedules.length > 0) {
         drawDailyRoutes(daily_schedules);
@@ -887,6 +982,9 @@ function displayTripOnMap(tripData) {
                 openCampingSelectionModal(state.currentTrip || tripData, day.day_number);
             });
         }
+        // "Navigate" menu (Google Maps link / GPX) — driving days of a trip saved to an account
+        // (an anonymous trip has an id but no user_id, and the endpoints need the owner)
+        if (!stayWp && trip && trip.id && trip.user_id) addDayNavButton(card, trip.id, day.day_number);
 
         dayCardsContainer.appendChild(card);
     });
@@ -933,11 +1031,14 @@ function displayTripOnMap(tripData) {
 
     fitMapToTrip();
 
-    // Auto-load attractions after route is displayed (with slight delay
-    // so the map animation completes first)
+    // Suggested highlights are fetched only on request (legend / Highlights / Top 8): each load
+    // calls Google Places. If the user already has them switched on, follow the redrawn route.
     const tripId = trip && trip.id;
-    if (tripId) {
-        setTimeout(() => loadAttractionsOnMap(tripId), 2500);
+    if (tripId && state.mapLayers.highlight) {
+        setTimeout(() => {
+            const shown = state.currentTrip && state.currentTrip.trip && state.currentTrip.trip.id;
+            if (shown === tripId && state.mapLayers.highlight) ensureHighlightsLoaded();
+        }, 2500);
     }
 }
 
@@ -971,7 +1072,7 @@ async function loadCampingsOnMap() {
             if (window.google && window.google.maps && window.google.maps.Marker) {
                 marker = new google.maps.Marker({
                     position: { lat: camp.lat, lng: camp.lng },
-                    map: state.map || null,
+                    map: _mapForLayer('campsite') || null,
                     title: camp.name,
                     icon: (window.google && window.google.maps && window.google.maps.SymbolPath && window.google.maps.SymbolPath.CIRCLE) ? { path: window.google.maps.SymbolPath.CIRCLE, fillColor: '#00875A', fillOpacity: 0.9, strokeColor: '#FFFFFF', strokeWeight: 2, scale: 8 } : undefined,
                 });
@@ -1010,6 +1111,7 @@ async function loadCampingsOnMap() {
                 const infoWindow = new google.maps.InfoWindow({ content: infoWindowContent });
                 if (marker.addListener) marker.addListener('click', () => openSingleInfoWindow(infoWindow, marker));
             }
+            marker._layer = 'campsite';
             state.campingMarkers.push(marker);
         });
     }
@@ -1064,30 +1166,11 @@ window.sortAttractionsList = sortAttractionsList;
  * If not yet loaded, trigger loadAttractionsOnMap.
  */
 async function toggleAttractionsOnMap() {
-    const btn = document.getElementById('btn-toggle-attractions');
-
-    if (state.attractionMarkers && state.attractionMarkers.length > 0) {
-        // Toggle visibility without removing markers from memory
-        state.attractionsVisible = !state.attractionsVisible;
-        state.attractionMarkers.forEach(m => m.setMap(state.attractionsVisible ? state.map : null));
-        if (btn) btn.classList.toggle('active', state.attractionsVisible);
-
-        // Open Top 5 modal when turning layer ON
-        if (state.attractionsVisible && state.top5Attractions && state.top5Attractions.length > 0) {
-            openTop5AttractionsModal();
-        }
-    } else {
-        // No markers loaded yet — trigger a fresh load for the current trip
-        const tripId = state.currentTrip && state.currentTrip.trip && state.currentTrip.trip.id;
-        if (tripId) {
-            await loadAttractionsOnMap(tripId);
-            if (btn && state.attractionMarkers.length > 0) btn.classList.add('active');
-
-            // Open Top 5 modal automatically!
-            if (state.top5Attractions && state.top5Attractions.length > 0) {
-                openTop5AttractionsModal();
-            }
-        }
+    // Same state as the legend's Highlight item; the button also opens Top 8 when turning on
+    const turnOn = !state.mapLayers.highlight;
+    await setHighlightsVisible(turnOn);
+    if (turnOn && state.mapLayers.highlight && state.top5Attractions && state.top5Attractions.length > 0) {
+        openTop5AttractionsModal();
     }
 }
 window.toggleAttractionsOnMap = toggleAttractionsOnMap;
@@ -1118,12 +1201,16 @@ async function loadAttractionsOnMap(tripId, preferences = null) {
     }
 
     try {
-        // Use 80 km sample interval (matches server default) to keep API calls low.
-        let url = `${API_BASE}/api/attractions/${tripId}?limit_per_day=8&sample_every_km=80`;
+        // 50 km samples (server default) — POIs along the whole route, not only near day markers.
+        let url = `${API_BASE}/api/attractions/${tripId}?limit_per_day=8&sample_every_km=50`;
         if (preferences) url += `&preferences=${encodeURIComponent(preferences)}`;
 
         const response = await fetch(url);
         const data = await response.json();
+
+        // Another trip was opened while this one loaded: don't draw its suggestions there
+        const shownTripId = state.currentTrip && state.currentTrip.trip && state.currentTrip.trip.id;
+        if (shownTripId !== tripId) return;
 
         if (data.status !== 'success' || !data.attractions_by_day) {
             console.warn('[Attractions] No attractions returned:', data.message);
@@ -1142,7 +1229,7 @@ async function loadAttractionsOnMap(tripId, preferences = null) {
         });
 
         // Ensure every place saved on the trip is present in allAttrs: attractions and the
-        // 'waypoint' items (places on the route, fuel / charging / lunch stops), which were
+        // 'waypoint' items (places on the route, fuel / charging / food stops), which were
         // dropped here and vanished from the map a moment after it was drawn.
         if (state.currentTrip && state.currentTrip.daily_schedules) {
             state.currentTrip.daily_schedules.forEach(day => {
@@ -1174,22 +1261,24 @@ async function loadAttractionsOnMap(tripId, preferences = null) {
             });
         }
 
-        // Render markers for all attractions
+        // Render suggestion markers. Places already saved on the route have their own markers
+        // (routePlaceMarkers, layer 'place'), so they are listed in Top 8 but not drawn twice.
         clearAttractionMarkers();
         allAttrs.forEach((attrObj, idx) => {
-            const marker = _createAttractionMarker(attrObj, (attrObj.day_number || 1) - 1, idx);
+            if (_isSavedRoutePlace(attrObj)) return;
+            const marker = _createAttractionMarker(attrObj, (attrObj.day_number || 1) - 1, idx, 'highlight');
             if (marker) {
                 marker._attrData = attrObj;
                 state.attractionMarkers.push(marker);
                 totalCount++;
             }
         });
+        state.highlightsLoadedFor = tripId;
 
         state.rawAttractionsList = allAttrs;
         state.allSortedAttractions = sortAttractionsList(allAttrs, state.topSortMode || 'reviews');
         state.top5Offset = 0;
         state.top5Attractions = state.allSortedAttractions.slice(0, 8);
-        state.attractionsVisible = true;
 
         // Update badge
         const badge = document.getElementById('attractions-count-badge');
@@ -1204,7 +1293,7 @@ async function loadAttractionsOnMap(tripId, preferences = null) {
             btnTop.style.display = allAttrs.length > 0 ? 'inline-flex' : 'none';
         }
 
-        if (btn) btn.classList.toggle('active', totalCount > 0);
+        syncMapLayerControls();
 
         console.log(`[Attractions] Loaded ${totalCount} attractions. Full list sorted:`, allAttrs.length);
 
@@ -1335,19 +1424,16 @@ function focusAttractionOnMap(lat, lng, name) {
     state.map.panTo({ lat, lng });
     state.map.setZoom(14);
 
-    if (!state.attractionsVisible) {
-        state.attractionsVisible = true;
-        state.attractionMarkers.forEach(m => m.setMap(state.map));
-        const btn = document.getElementById('btn-toggle-attractions');
-        if (btn) btn.classList.add('active');
-    }
-
-    const matchMarker = state.attractionMarkers.find(m => {
+    // A Top 8 item can be a suggestion or a saved place: show that marker's layer
+    const matchMarker = [].concat(state.attractionMarkers, state.routePlaceMarkers).find(m => {
         const pos = m.getPosition();
         return pos && Math.abs(pos.lat() - lat) < 0.001 && Math.abs(pos.lng() - lng) < 0.001;
     });
 
     if (matchMarker) {
+        if (matchMarker._layer && !isMapLayerVisible(matchMarker._layer)) {
+            setMapLayerVisible(matchMarker._layer, true);
+        }
         google.maps.event.trigger(matchMarker, 'click');
     }
 }
@@ -1378,6 +1464,18 @@ function isAttractionInRoute(attr, dayNumber) {
     return state.currentTrip.daily_schedules.some(d => (d.waypoints || []).some(checkWaypoint));
 }
 window.isAttractionInRoute = isAttractionInRoute;
+
+// Is this attraction one of the places saved on the trip (drawn by routePlaceMarkers)?
+function _isSavedRoutePlace(attr) {
+    if (!attr) return false;
+    if (attr.is_in_route === true) return true;
+    const days = (state.currentTrip && state.currentTrip.daily_schedules) || [];
+    const name = (attr.name || '').trim().toLowerCase();
+    return days.some(d => (d.waypoints || []).some(wp =>
+        (wp.type === 'attraction' || wp.type === 'waypoint') && (
+            (attr.place_id && wp.place_id && wp.place_id === attr.place_id) ||
+            (name && wp.label && wp.label.trim().toLowerCase() === name))));
+}
 
 window._attractionsCache = window._attractionsCache || {};
 function addAttractionToRouteFromCache(attrKey) {
@@ -1461,7 +1559,7 @@ window.addAttractionToRoute = addAttractionToRoute;
  * @param {number} seqIdx - Position within the day (for staggered animation).
  * @returns {google.maps.Marker|null}
  */
-function _createAttractionMarker(attr, dayIdx, seqIdx) {
+function _createAttractionMarker(attr, dayIdx, seqIdx, layer = 'highlight') {
     if (!state.map || !attr.lat || !attr.lng) return null;
     if (!window.google || !window.google.maps) return null;
 
@@ -1493,7 +1591,7 @@ function _createAttractionMarker(attr, dayIdx, seqIdx) {
 
     const marker = new google.maps.Marker({
         position: { lat: attr.lat, lng: attr.lng },
-        map: state.map,
+        map: _mapForLayer(layer),
         title: name,
         icon: {
             url: iconDataUrl,
@@ -1503,6 +1601,7 @@ function _createAttractionMarker(attr, dayIdx, seqIdx) {
         animation: google.maps.Animation.DROP,
         zIndex: 10 + dayIdx * 10 + seqIdx,
     });
+    marker._layer = layer;
 
     const isAdded = isAttractionInRoute(attr, attr.day_number);
     const addBtnText = isAdded ? (window.t ? window.t('added_to_route_btn') : '✓ Dodano do drogi') : (window.t ? window.t('add_to_route_btn') : '➕ Dodaj do drogi');
@@ -1894,6 +1993,10 @@ async function sendMessage(text) {
 
     showTyping(true);
     const chatPayload = { message: text, conversation_id: CHAT_CONVERSATION_ID };
+    // The trip on the map (the server checks it is the user's): keeps the chat on it
+    // even if the server lost its in-memory chat session (restart).
+    const shownTrip = state.currentTrip && state.currentTrip.trip;
+    if (shownTrip && shownTrip.id && shownTrip.user_id) chatPayload.active_trip_id = shownTrip.id;
     if (state.locationEnabled && state.userLocation) {
         chatPayload.user_location = state.userLocation;
     }
@@ -2462,7 +2565,7 @@ function _createPhotoMarker(photo, index = 0, totalAtSameCoord = 1) {
 
     const marker = new google.maps.Marker({
         position: { lat, lng },
-        map: state.map,
+        map: _mapForLayer('photo'),
         title: fname,
         draggable: true,
         icon: {
@@ -2473,6 +2576,7 @@ function _createPhotoMarker(photo, index = 0, totalAtSameCoord = 1) {
         animation: google.maps.Animation.DROP,
         zIndex: 1000 + (index || 0),
     });
+    marker._layer = 'photo';
 
     // Asynchronously render custom thumbnail pin on canvas
     if (targetImgUrl) {
@@ -2947,6 +3051,7 @@ async function submitTripForm(e) {
         destination,
         start_date: document.getElementById('tf-start').value || null,
         num_days: document.getElementById('tf-days').value || null,
+        ..._readDriveLimit('tf'),
     };
     if (mode !== 'direct') form.stops = _readStops('tf-stops');
     if (mode === 'turnaround') {
@@ -3019,7 +3124,7 @@ function isTouchScreen() {
 const MAX_DRAWN_VIA = 20;
 const VIA_STEP_KM = 10;
 const drawState = { active: false, pointerId: null, px: [], line: null, projection: null, drawn: null,
-    mode: 'new' };
+    mode: 'new', keepStart: true };
 // A line whose two ends are this close (km) to the saved route changes only that stretch.
 const RESHAPE_SNAP_KM = 20;
 const DRAW_BUTTON_TEXT = { reshape: 'Change the route', extend: 'Extend the trip', new: 'Plan this route' };
@@ -3072,32 +3177,9 @@ function strokeLength(points) {
     return total;
 }
 
-// Evenly spaced points along the simplified line (by length), without the two ends.
-function samplePassThrough(points, count) {
-    if (count <= 0 || points.length < 2) return [];
-    const total = strokeLength(points);
-    const out = [];
-    let seg = 1, walked = 0;
-    for (let k = 1; k <= count; k++) {
-        const target = total * k / (count + 1);
-        while (seg < points.length) {
-            const [x0, y0] = points[seg - 1];
-            const [x1, y1] = points[seg];
-            const l = Math.hypot(x1 - x0, y1 - y0);
-            if (walked + l >= target) {
-                const f = l ? (target - walked) / l : 0;
-                out.push([x0 + (x1 - x0) * f, y0 + (y1 - y0) * f]);
-                break;
-            }
-            walked += l;
-            seg++;
-        }
-    }
-    return out;
-}
-
-// Points along the drawn line (as lat/lng, finger wobble included) every VIA_STEP_KM km,
-// without the two ends; the step grows on long lines so there are at most MAX_DRAWN_VIA.
+// Points along the drawn line (as lat/lng; the simplified line, so without the finger's wobble)
+// every VIA_STEP_KM km, without the two ends; the step grows on long lines so there are at most
+// MAX_DRAWN_VIA.
 function passThroughByKm(line) {
     if (line.length < 2) return [];
     const cum = [0];
@@ -3131,6 +3213,34 @@ function _clearDrawnLine() {
     drawState.drawn = null;
 }
 
+// Width (km) of the map on screen; null when the map can't tell.
+function _mapWidthKm() {
+    const b = state.map && typeof state.map.getBounds === 'function' ? state.map.getBounds() : null;
+    if (!b) return null;
+    const ne = b.getNorthEast(), sw = b.getSouthWest();
+    const lat = (ne.lat() + sw.lat()) / 2;
+    let dLng = ne.lng() - sw.lng();
+    if (dLng < 0) dLng += 360;                      // across the antimeridian
+    return dLng * 111.32 * Math.cos(lat * Math.PI / 180);
+}
+// Wider than this, a finger covers several km: a hint to zoom in first.
+const DRAW_ZOOM_HINT_KM = 600;
+const DRAW_START_HINT = '✏️ Draw your route with one finger, from the start to the destination.';
+
+// Before the first touch: the start hint, plus "zoom in" on a wide map, and the +/− buttons
+// (the drawing layer covers Google's own zoom control).
+function _showDrawStartHint() {
+    const wide = (_mapWidthKm() || 0) > DRAW_ZOOM_HINT_KM;
+    _setDrawHint(DRAW_START_HINT + (wide ? ' Zoom in for a more precise route.' : ''));
+    const zoom = _drawEl('draw-zoom');
+    if (zoom) zoom.hidden = false;
+}
+
+function _drawZoom(step) {
+    if (!state.map) return;
+    state.map.setZoom((state.map.getZoom() || 6) + step);
+}
+
 function startDrawing() {
     if (!state.mapInitialized) initGoogleMap();
     if (!state.map || !(window.google && google.maps)) {
@@ -3147,7 +3257,14 @@ function startDrawing() {
     _drawEl('btn-draw-route').classList.add('active');
     const reviewBar = _drawEl('campsite-review-bar');
     if (reviewBar) reviewBar.hidden = true;
-    _setDrawHint('✏️ Draw your route with one finger, from the start to the destination.');
+    _showDrawStartHint();
+    if (!drawState.zoomListener && google.maps.event && google.maps.event.addListener) {
+        // the "zoom in" hint follows the +/− buttons until the first touch
+        drawState.zoomListener = google.maps.event.addListener(state.map, 'idle', () => {
+            if (drawState.active && !drawState.drawn && drawState.pointerId === null
+                    && !_drawEl('draw-zoom').hidden) _showDrawStartHint();
+        });
+    }
 }
 
 function stopDrawing() {
@@ -3158,6 +3275,7 @@ function stopDrawing() {
     _drawEl('draw-layer').hidden = true;
     _drawEl('draw-route-panel').hidden = true;
     _drawEl('btn-draw-route').classList.remove('active');
+    if (drawState.zoomListener) { drawState.zoomListener.remove(); drawState.zoomListener = null; }
 }
 
 function _onDrawDown(e) {
@@ -3172,6 +3290,8 @@ function _onDrawDown(e) {
     }
     _clearDrawnLine();
     _drawEl('draw-route-summary').hidden = true;
+    const zoom = _drawEl('draw-zoom');
+    if (zoom) zoom.hidden = true;                    // zooming ends with the first touch
     drawState.pointerId = e.pointerId;
     e.currentTarget.setPointerCapture(e.pointerId);
     const rect = e.currentTarget.getBoundingClientRect();
@@ -3209,10 +3329,12 @@ async function _onDrawUp(e) {
     const toLL = pts => pts.map(p => _pxToLatLng(...p)).filter(Boolean);
     const [start] = toLL([px[0]]);
     const [end] = toLL([px[px.length - 1]]);
-    const via = passThroughByKm(toLL(px));
+    const shown = toLL(simple);
+    // The pass-through points come from the simplified line, the one shown on the map: what the
+    // user sees is what the planner follows (RDP 3 px keeps the shape; see _onDrawUp notes).
+    const via = passThroughByKm(shown);
     if (!start || !end) return;
-    // Show the simplified line: that's what the planner follows.
-    drawState.line.setPath(toLL(simple).map(p => new google.maps.LatLng(p.lat, p.lng)));
+    drawState.line.setPath(shown.map(p => new google.maps.LatLng(p.lat, p.lng)));
     drawState.drawn = { start, end, via, startLabel: null, endLabel: null };
     await _showDrawSummary();
 }
@@ -3271,10 +3393,21 @@ function setDrawMode(mode) {
         btn.setAttribute('aria-checked', on ? 'true' : 'false');
     });
     const d = drawState.drawn;
+    const keep = mode === 'new' && _keepStartOn();
+    const keepBox = _drawEl('draw-keep');
+    if (keepBox) keepBox.hidden = !(mode === 'new' && d && d.keepPlan);
+    document.querySelectorAll('#draw-keep .draw-mode-btn').forEach(btn => {
+        const on = (btn.dataset.keep === '1') === keep;
+        btn.classList.toggle('active', on);
+        btn.setAttribute('aria-checked', on ? 'true' : 'false');
+    });
     const fields = _drawEl('draw-new-fields');
     if (fields) fields.hidden = mode === 'reshape';
     const startWrap = _drawEl('draw-start-wrap');
-    if (startWrap) startWrap.hidden = mode === 'extend';     // the new days follow the trip
+    // the new days follow the trip (extend); keeping the start, the trip's date and Auto days
+    if (startWrap) startWrap.hidden = mode === 'extend' || keep;
+    const daysWrap = _drawEl('draw-days-wrap');
+    if (daysWrap) daysWrap.hidden = keep;
     const daysLabel = _drawEl('draw-days-label');
     if (daysLabel) daysLabel.textContent = mode === 'extend' ? 'Extra days' : 'Days in total';
     const note = _drawEl('draw-route-note');
@@ -3283,17 +3416,63 @@ function setDrawMode(mode) {
             ? 'Only the stretch between the two ends follows your line · campsites and other days stay'
             : mode === 'extend'
             ? 'From the end of your trip along the line · new days are added, the planned days stay'
+            : keep
+            ? `From ${d.keepPlan.from} along your trip, then along your line to ${d.keepPlan.to()}`
+              + ' · a new trip, days Auto; the current trip stays saved'
             : `Along your line · ${d.via.length} pass-through point${d.via.length === 1 ? '' : 's'}`
-              + (state.currentTrip ? ' · replaces the current route' : '');
+              + (state.currentTrip ? ' · a new trip; the current trip stays saved' : '');
     }
+    _showDrawEnds();
     const btn = _drawEl('btn-draw-plan');
     if (btn) btn.textContent = DRAW_BUTTON_TEXT[mode];
     _drawEl('draw-error').hidden = true;
 }
 
-async function _placeName(point) {
-    const res = await apiCall('location/reverse', { lat: point.lat, lng: point.lng });
-    return (res && (res.city || res.name)) || `${point.lat.toFixed(3)}, ${point.lng.toFixed(3)}`;
+// Name of a line's end. `near`: the next point of the line (on land, usually): if the end itself
+// has no name (open water), the server names it after the town there — "near Cavallino-Treporti".
+// label: for the trip ("Cavallino-Treporti"), text: for the panel ("near Cavallino-Treporti").
+async function _placeName(point, near) {
+    const res = await apiCall('location/reverse', { lat: point.lat, lng: point.lng, near: near || null });
+    const fallback = `${point.lat.toFixed(3)}, ${point.lng.toFixed(3)}`;
+    if (!res) return { label: fallback, text: fallback };
+    if (res.near) return { label: res.near, text: res.name };
+    const name = res.city || res.name || fallback;
+    return { label: name, text: name };
+}
+
+function _keepStartOn() {
+    const d = drawState.drawn;
+    return !!(d && d.keepPlan && drawState.keepStart);
+}
+
+function setKeepStart(on) {
+    drawState.keepStart = !!on;
+    setDrawMode(drawState.mode);
+}
+
+// "New route" from a point on the saved trip: what keeping the trip's start means for this line
+// (the server does the planning: /api/plan_form with keep_trip_id; plan_form.keep_trip_start).
+function _keepStartPlan(d) {
+    const trip = state.currentTrip;
+    if (!trip || !trip.trip || !trip.trip.id || !trip.trip.origin || !trip.trip.origin.label) return null;
+    const pts = _currentRoutePoints();
+    if (!pts.length || _kmToRoute(d.start, pts) > RESHAPE_SNAP_KM) return null;
+    const dest = trip.trip.destination || {};
+    const endOnRoute = _kmToRoute(d.end, pts) <= RESHAPE_SNAP_KM;
+    const backBeforeEnd = endOnRoute && dest.lat != null
+        && _distKm({ lat: Number(dest.lat), lng: Number(dest.lng) }, d.end) > 20;
+    return {
+        from: trip.trip.origin.label,
+        to: () => (backBeforeEnd ? dest.label : (d.endText || d.endLabel || '…')),
+    };
+}
+
+function _showDrawEnds() {
+    const d = drawState.drawn;
+    if (!d) return;
+    const keep = drawState.mode === 'new' && _keepStartOn();
+    _drawEl('draw-from').textContent = keep ? d.keepPlan.from : (d.startText || d.startLabel || '…');
+    _drawEl('draw-to').textContent = keep ? d.keepPlan.to() : (d.endText || d.endLabel || '…');
 }
 
 async function _showDrawSummary() {
@@ -3303,6 +3482,10 @@ async function _showDrawSummary() {
     _drawEl('draw-error').hidden = true;
     _drawEl('draw-from').textContent = '…';
     _drawEl('draw-to').textContent = '…';
+    d.keepPlan = _keepStartPlan(d);
+    drawState.keepStart = true;                // keeping the trip's start is the default
+    const keepBtn = document.querySelector('#draw-keep [data-keep="1"]');
+    if (keepBtn && d.keepPlan) keepBtn.textContent = `From ${d.keepPlan.from}`;
     const modes = _drawModes(d);
     _drawEl('draw-mode').hidden = modes.length < 2;
     document.querySelectorAll('#draw-mode .draw-mode-btn').forEach(b => {
@@ -3315,12 +3498,14 @@ async function _showDrawSummary() {
         start.min = _isoDate(today);
         start.value = _isoDate(new Date(today.getTime() + 86400000));
     }
-    const [from, to] = await Promise.all([_placeName(d.start), _placeName(d.end)]);
+    const [from, to] = await Promise.all([
+        _placeName(d.start, d.via[0]), _placeName(d.end, d.via[d.via.length - 1])]);
     if (drawState.drawn !== d) return;   // redrawn meanwhile
-    d.startLabel = from;
-    d.endLabel = to;
-    _drawEl('draw-from').textContent = from;
-    _drawEl('draw-to').textContent = to;
+    d.startLabel = from.label;
+    d.startText = from.text;
+    d.endLabel = to.label;
+    d.endText = to.text;
+    setDrawMode(drawState.mode);         // the note names the places now
 }
 
 // "Change this part" (/api/reshape_route) or "Extend the trip" (/api/extend_route).
@@ -3348,8 +3533,8 @@ async function changeTripWithLine(mode) {
         const err = _drawEl('draw-error');
         err.textContent = result.message || 'The route could not be changed.';
         err.hidden = false;
-        if (['not_saved', 'off_route', 'off_end'].includes(result.code)) {
-            // Offer the whole route along the line instead.
+        if (['not_saved', 'off_route', 'off_end', 'skips_nights'].includes(result.code)) {
+            // Offer the whole route along the line instead; the line stays on the map.
             _drawEl('draw-mode').hidden = true;
             setDrawMode('new');
             err.hidden = false;
@@ -3359,10 +3544,33 @@ async function changeTripWithLine(mode) {
     stopDrawing();
     state.currentTrip = result.trip_data;
     displayTripOnMap(result.trip_data);
+    showRouteWarnings(result.warnings);
     const text = [result.message, ...(result.warnings || [])].join(' ');
     addMessage('assistant', text);
     if (window.snifferAVW) window.snifferAVW.say(text, { mood: 'happy', reaction: 'ears_up' });
 }
+
+// "Driving per day" (start form and the drawn-route panel): a number + h / km; empty = Auto (6 h).
+// The server checks the range (plan_form.py: 1-12 h, 50-1000 km) and says what is wrong.
+function _readDriveLimit(prefix) {
+    const input = document.getElementById(`${prefix}-drive`);
+    const unit = document.getElementById(`${prefix}-drive-unit`);
+    if (!input || !unit || !input.value.trim()) return {};
+    return { drive_limit: input.value.trim(), drive_unit: unit.value };
+}
+
+function _initDriveLimit(prefix) {
+    const input = document.getElementById(`${prefix}-drive`);
+    const unit = document.getElementById(`${prefix}-drive-unit`);
+    if (!input || !unit) return;
+    unit.addEventListener('change', () => {
+        const km = unit.value === 'km';
+        input.min = km ? '50' : '1';
+        input.max = km ? '1000' : '12';
+        input.step = km ? '10' : '0.5';
+    });
+}
+document.addEventListener('DOMContentLoaded', () => { _initDriveLimit('tf'); _initDriveLimit('draw'); });
 
 async function planDrawnRoute() {
     const d = drawState.drawn;
@@ -3376,7 +3584,14 @@ async function planDrawnRoute() {
         start_date: _drawEl('draw-start').value || null,
         num_days: _drawEl('draw-days').value || null,
         dest_days: parseInt(_drawEl('draw-dest-days').value, 10) || 0,
+        ..._readDriveLimit('draw'),
     };
+    if (_keepStartOn()) {
+        // the server starts at the trip's origin and follows the trip to the line
+        form.keep_trip_id = state.currentTrip.trip.id;
+        form.num_days = null;
+        form.start_date = null;
+    }
     const btn = _drawEl('btn-draw-plan');
     btn.disabled = true;
     btn.textContent = 'Planning…';
@@ -3386,16 +3601,55 @@ async function planDrawnRoute() {
     showTyping(false);
     btn.disabled = false;
     btn.textContent = 'Plan this route';
-    if (result.status === 'error' && !(result.tool_calls && result.tool_calls.length)) {
+    const planned = _drawnRoutePlanned(result);
+    if (!planned) {
+        // Keep the line and the panel: the user can change the days, redraw or try again.
         const err = _drawEl('draw-error');
-        err.textContent = result.text || result.message || 'The route could not be planned.';
+        err.textContent = _drawnPlanError(result);
         err.hidden = false;
+        if (result.status !== 'error' || (result.tool_calls && result.tool_calls.length)) {
+            // the chat still gets the exchange (Sniffer's explanation or question)
+            addMessage('user', result.summary || `${form.origin.label} → ${form.destination.label}`);
+            handleChatResult(result);
+        }
         return;
     }
     stopDrawing();
     addMessage('user', result.summary || `${form.origin.label} → ${form.destination.label}`);
     handleChatResult(result);
+    showRouteWarnings(planned.warnings);
 }
+
+// The plan_route call that planned the drawn route, or null when none succeeded.
+function _drawnRoutePlanned(result) {
+    const calls = (result && result.tool_calls) || [];
+    const ok = calls.find(tc => tc && tc.function_name === 'plan_route'
+        && tc.result && tc.result.status === 'success');
+    return ok ? ok.result : null;
+}
+
+function _drawnPlanError(result) {
+    const calls = (result && result.tool_calls) || [];
+    const failed = calls.find(tc => tc && tc.function_name === 'plan_route' && tc.result
+        && tc.result.status !== 'success');
+    if (failed && failed.result.message) return failed.result.message;
+    if (result.status === 'error') return result.text || result.message || 'The route could not be planned.';
+    return 'The route was not planned along this line — see Sniffer\'s reply in the chat.';
+}
+
+// Warnings of a map edit (long days, skipped points) in a bar over the map: the chat panel is
+// usually closed while the user looks at the map.
+function showRouteWarnings(warnings) {
+    const bar = _drawEl('route-warning-bar');
+    if (!bar) return;
+    const list = (warnings || []).filter(Boolean);
+    if (!list.length) { bar.hidden = true; return; }
+    _drawEl('route-warning-text').textContent = '⚠️ ' + list.join(' ');
+    const close = _drawEl('btn-dismiss-route-warning');
+    if (close) close.onclick = () => { bar.hidden = true; };
+    bar.hidden = false;
+}
+window.showRouteWarnings = showRouteWarnings;
 
 function initDrawRoute() {
     const btn = _drawEl('btn-draw-route');
@@ -3422,15 +3676,19 @@ function initDrawRoute() {
     _drawEl('btn-draw-redo').addEventListener('click', () => {
         _clearDrawnLine();
         _drawEl('draw-route-summary').hidden = true;
-        _setDrawHint('✏️ Draw your route with one finger, from the start to the destination.');
+        _showDrawStartHint();
     });
+    document.querySelectorAll('#draw-zoom [data-zoom]').forEach(b =>
+        b.addEventListener('click', () => _drawZoom(Number(b.dataset.zoom))));
     _drawEl('btn-draw-plan').addEventListener('click', planDrawnRoute);
     document.querySelectorAll('#draw-mode .draw-mode-btn').forEach(b =>
         b.addEventListener('click', () => setDrawMode(b.dataset.mode)));
+    document.querySelectorAll('#draw-keep .draw-mode-btn').forEach(b =>
+        b.addEventListener('click', () => setKeepStart(b.dataset.keep === '1')));
 }
 
-// ── Fuel / EV charging / lunch stops along the route ──────────────────
-// /api/route_stops works out when to stop (departure time, vehicle range, lunchtime) and
+// ── Fuel / EV charging / food stops along the route ──────────────────
+// /api/route_stops works out when to stop (departure time, vehicle range; food along the whole day) and
 // lists places nearest to the route from Google Places (basic fields only).
 // "Add" puts one on its day via /api/add_route_stop (saved trips).
 const stopsState = { kind: 'fuel', markers: [], result: null };
@@ -3524,6 +3782,7 @@ async function _loadStopPhotos(container) {
 
 function _stopExtras(p) {
     const bits = [];
+    if (p.eta) bits.push(`~${p.eta}`);   // searched along the day: this place's own time
     if (p.kind === 'restaurant' && p.fast_food) bits.push('fast food');
     if (p.address) bits.push(p.address);
     bits.push(p.off_route_km <= 0.3 ? 'on the route' : `${p.off_route_km} km off the route`);
@@ -3550,7 +3809,8 @@ function renderStops(result) {
                          ${result.photos ? '<div class="stops-photo-credit"></div>' : ''}</div>
                     ${result.saved_trip ? `<button type="button" class="stops-add" data-t="${ti}" data-p="${pi}">Add</button>` : ''}
                 </div>`).join('') : '<div class="stops-empty">Nothing found near this point.</div>'}
-        </div>`).join('') + (result.saved_trip ? '' :
+        </div>`).join('') + (result.note ? `<div class="stops-empty">${escapeCampText(result.note)}</div>` : '')
+        + (result.saved_trip ? '' :
         '<div class="stops-empty">Log in to add stops to the route; until then ask Sniffer in the chat.</div>');
 
     _loadStopPhotos(box);
@@ -3564,7 +3824,7 @@ function renderStops(result) {
         targets.forEach(t => (t.candidates || []).forEach(p => {
             stopsState.markers.push(new google.maps.Marker({
                 map: state.map, position: { lat: p.lat, lng: p.lng },
-                title: `${p.name} · day ${t.day_number} ~${t.eta}`,
+                title: `${p.name} · day ${t.day_number} ~${p.eta || t.eta}`,
                 label: { text: STOP_EMOJI[p.kind] || '•', fontSize: '16px' },
             }));
         }));
@@ -3606,7 +3866,7 @@ async function addRouteStop(target, place, btn) {
     const res = await apiCall('add_route_stop', {
         trip_id: state.currentTrip.trip.id, day_number: target.day_number, kind: place.kind,
         place: { name: place.name, lat: place.lat, lng: place.lng, place_id: place.place_id },
-        eta: target.eta, conversation_id: CHAT_CONVERSATION_ID,
+        eta: place.eta || target.eta, conversation_id: CHAT_CONVERSATION_ID,
     });
     if (res.status !== 'success' || !res.trip_data) {
         btn.disabled = false;
@@ -3699,7 +3959,7 @@ async function loadDayStops(kind) {
     if (!targets.length) {
         const none = { fuel: `No fuel stop needed on day ${day}.`,
                        ev_charging: `No charging stop needed on day ${day}.`,
-                       restaurant: `Day ${day} ends before lunchtime.` }[kind];
+                       restaurant: `Nothing to search on day ${day}.` }[kind];
         list.innerHTML = `<div class="stops-empty">${escapeCampText(none)}</div>`;
         return;
     }
@@ -3731,7 +3991,7 @@ async function loadDayStops(kind) {
         const res = await apiCall('add_route_stop', {
             trip_id: dayStopsState.tripId, day_number: t.day_number, kind: place.kind,
             place: { name: place.name, lat: place.lat, lng: place.lng, place_id: place.place_id },
-            eta: t.eta, conversation_id: CHAT_CONVERSATION_ID,
+            eta: place.eta || t.eta, conversation_id: CHAT_CONVERSATION_ID,
         });
         if (res.status !== 'success' || !res.trip_data) {
             btn.disabled = false;
@@ -5613,6 +5873,8 @@ document.addEventListener('DOMContentLoaded', () => {
                                 if (window.displayTripOnMap) {
                                     displayTripOnMap(tripData.trip_data);
                                 }
+                                // The chat continues this trip's conversation
+                                restoreTripConversation(tripData.trip_data);
                             }
                         } catch (err) {
                             console.error('Failed to load trip details:', err);
@@ -5969,7 +6231,7 @@ async function renderDayAttractionsForModal(tripData, dayNumber) {
 
     if (allAttrs.length === 0 && tripId) {
         try {
-            const res = await fetch(`${API_BASE}/api/attractions/${tripId}?limit_per_day=8&sample_every_km=80`);
+            const res = await fetch(`${API_BASE}/api/attractions/${tripId}?limit_per_day=8&sample_every_km=50`);
             const data = await res.json();
             if (data.status === 'success' && data.attractions_by_day) {
                 const fetchedAttrs = [];
@@ -6854,3 +7116,170 @@ window.openTravelSuggestionsModal = openTravelSuggestionsModal;
 window.closeTravelSuggestionsModal = closeTravelSuggestionsModal;
 window.checkAndAutoShowSuggestions = checkAndAutoShowSuggestions;
 window.initTravelSuggestionsControls = initTravelSuggestionsControls;
+
+
+// ── Send a day to navigation: Google Maps link / GPX download ──
+// Built with DOM nodes + textContent (no innerHTML), inserted above the campsite button.
+function addDayNavButton(card, tripId, dayNumber) {
+    const tr = (key, fallback) => {
+        const v = window.t ? window.t(key) : null;
+        return v && v !== key ? v : fallback;
+    };
+    const base = `${API_BASE}/api/trip/${encodeURIComponent(tripId)}/day/${encodeURIComponent(dayNumber)}`;
+
+    const wrap = document.createElement('div');
+    wrap.className = 'day-nav-wrap';
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'btn-day-nav';
+    btn.textContent = tr('day_nav_btn', '🧭 Navigate');
+    btn.setAttribute('aria-haspopup', 'menu');
+    btn.setAttribute('aria-expanded', 'false');
+
+    const menu = document.createElement('div');
+    menu.className = 'day-nav-menu';
+    menu.setAttribute('role', 'menu');
+    menu.hidden = true;
+
+    const mapsItem = document.createElement('button');
+    mapsItem.type = 'button';
+    mapsItem.className = 'day-nav-item';
+    mapsItem.setAttribute('role', 'menuitem');
+    mapsItem.textContent = tr('day_nav_google_maps', 'Open in Google Maps');
+
+    const gpxItem = document.createElement('button');
+    gpxItem.type = 'button';
+    gpxItem.className = 'day-nav-item';
+    gpxItem.setAttribute('role', 'menuitem');
+    gpxItem.textContent = tr('day_nav_gpx', 'Download GPX');
+
+    menu.append(mapsItem, gpxItem);
+    wrap.append(btn, menu);
+
+    const closeMenu = () => {
+        menu.hidden = true;
+        btn.setAttribute('aria-expanded', 'false');
+        document.removeEventListener('click', onOutside, true);
+    };
+    const onOutside = (e) => { if (!wrap.contains(e.target)) closeMenu(); };
+
+    // Keep clicks inside the menu from selecting the day card
+    wrap.addEventListener('click', (e) => e.stopPropagation());
+
+    btn.addEventListener('click', () => {
+        if (!menu.hidden) return closeMenu();
+        document.querySelectorAll('.day-nav-menu').forEach(m => { m.hidden = true; });
+        menu.hidden = false;
+        btn.setAttribute('aria-expanded', 'true');
+        document.addEventListener('click', onOutside, true);
+    });
+
+    // A JSON error from the endpoint → readable message (401: logged out meanwhile)
+    const failMessage = async (res) => {
+        if (res.status === 401) return tr('day_nav_login', 'Log in to send this day to navigation.');
+        try { return (await res.json()).message || `HTTP ${res.status}`; } catch (e) { return `HTTP ${res.status}`; }
+    };
+    const showError = (msg) => {
+        alert(tr('day_nav_error', 'Could not prepare navigation for this day.') + (msg ? `\n${msg}` : ''));
+    };
+
+    mapsItem.addEventListener('click', async () => {
+        closeMenu();
+        // Open the tab right away (inside the click) so popup blockers allow it, then point it at Maps.
+        const win = window.open('', '_blank');
+        if (win) win.opener = null;
+        try {
+            const res = await fetch(`${base}/nav`);
+            if (!res.ok) throw new Error(await failMessage(res));
+            const data = await res.json();
+            if (data.status !== 'success' || !data.google_maps_url) throw new Error(data.message || 'No link');
+            if (win) win.location.href = data.google_maps_url;
+            else window.open(data.google_maps_url, '_blank', 'noopener');
+        } catch (err) {
+            if (win) win.close();
+            console.error('[day-nav] Google Maps link failed:', err);
+            showError(err && err.message);
+        }
+    });
+
+    // fetch → blob, so an error response isn't saved as a .gpx file
+    gpxItem.addEventListener('click', async () => {
+        closeMenu();
+        try {
+            const res = await fetch(`${base}/gpx`);
+            if (!res.ok) throw new Error(await failMessage(res));
+            const url = URL.createObjectURL(await res.blob());
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `vw-trip-day-${dayNumber}.gpx`;
+            document.body.appendChild(a);
+            a.click();
+            a.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 10000);
+        } catch (err) {
+            console.error('[day-nav] GPX download failed:', err);
+            showError(err && err.message);
+        }
+    });
+
+    const changeBtn = card.querySelector('.btn-change-camping-day');
+    if (changeBtn) card.insertBefore(wrap, changeBtn);
+    else card.appendChild(wrap);
+}
+
+
+// ── A trip loaded from Trips comes back with its conversation ──
+// /api/chat/open_trip makes it this chat's trip and returns its stored messages; they
+// replace the chat panel (no speech, no typing animation, nothing is sent again).
+async function restoreTripConversation(tripData) {
+    const trip = tripData && tripData.trip;
+    if (!trip || !trip.id || !trip.user_id) return;
+    let data;
+    try {
+        const res = await fetch(`${API_BASE}/api/chat/open_trip`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ trip_id: trip.id, conversation_id: CHAT_CONVERSATION_ID }),
+        });
+        data = await res.json();
+        if (!res.ok || data.status !== 'success') throw new Error(data.message || `HTTP ${res.status}`);
+    } catch (err) {
+        console.error('[open_trip] could not restore the trip conversation:', err);
+        return;
+    }
+    // Another trip was opened meanwhile: don't overwrite its chat
+    const current = state.currentTrip && state.currentTrip.trip;
+    if (current && current.id !== trip.id) return;
+
+    ['chat-messages', 'map-chat-messages'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.querySelectorAll(':scope > .message').forEach(m => m.remove());
+    });
+    state.chatHistory = [];
+
+    const messages = Array.isArray(data.messages) ? data.messages : [];
+    messages.forEach(m => {
+        if (m.role !== 'user' && m.role !== 'assistant') return;
+        addMessage(m.role, m.content || '');
+        // Show when it was written, not now
+        const when = m.created_at ? new Date(m.created_at) : null;
+        if (when && !isNaN(when)) {
+            const timeStr = when.toLocaleString([], { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' });
+            ['chat-messages', 'map-chat-messages'].forEach(id => {
+                const el = document.getElementById(id);
+                const last = el ? [...el.querySelectorAll(':scope > .message')].pop() : null;
+                const meta = last ? last.querySelector('.message-meta') : null;
+                if (meta) meta.textContent = timeStr;
+            });
+        }
+    });
+    if (messages.length === 0) {
+        // Assistant text is rendered as HTML (markdown) — the title must be escaped
+        const title = escapeCampText(data.title || trip.title || '').replace(/\$/g, '&#36;');
+        const fallback = `Trip loaded: ${title}. Ask me anything about it.`;
+        const line = window.t ? window.t('chat_trip_loaded', { title }) : fallback;
+        addMessage('assistant', line && line !== 'chat_trip_loaded' ? line : fallback);
+    }
+}
+window.restoreTripConversation = restoreTripConversation;

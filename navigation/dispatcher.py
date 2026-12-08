@@ -241,7 +241,7 @@ def has_concrete_change(arguments):
 
 
 def _handle_find_route_stops(arguments):
-    """Chat tool: where and when to stop for fuel / charging / lunch (Google Places, basic fields)."""
+    """Chat tool: where and when to stop for fuel / charging / food (Google Places, basic fields)."""
     from tools.trip_store import get_trip_data
     from tools.route_stops import plan_route_stops
 
@@ -251,7 +251,8 @@ def _handle_find_route_stops(arguments):
         return {"status": "error", "code": "not_saved", "message": "No planned route to search along."}
     result = plan_route_stops(schedules, arguments.get("kind"), arguments.get("vehicle") or "diesel",
                               arguments.get("departure") or "09:00", arguments.get("day_number"),
-                              query=arguments.get("query"))
+                              query=arguments.get("query"), near=arguments.get("near"),
+                              at=arguments.get("at"))
     if result.get("status") == "success":
         result["saved_trip"] = bool(data)
     return result
@@ -600,10 +601,16 @@ def _handle_modify_route(arguments):
         # Stops from the start form and a drawn line: keep their order / shape (see _keep_trip_shape).
         route_stops = arguments.get("route_stops")
         via_points = arguments.get("via_points")
-        if trip_id and route_stops is None and via_points is None:
+        no_limit = not max_daily_km and not max_daily_drive_hours
+        if trip_id and ((route_stops is None and via_points is None) or no_limit):
             from tools.plan_route import load_plan_params
             saved = load_plan_params(trip_id)
-            route_stops, via_points = saved.get("route_stops"), saved.get("via_points")
+            if route_stops is None and via_points is None:
+                route_stops, via_points = saved.get("route_stops"), saved.get("via_points")
+            if no_limit:
+                # The daily driving limit from the start form (or an earlier change) stays.
+                max_daily_km = saved.get("max_daily_km")
+                max_daily_drive_hours = saved.get("max_daily_drive_hours")
         origin_changed = bool(arguments.get("_origin_changed")) or _moved(asked_ends, saved_ends)
 
         if not all([origin, destination, num_days, start_date]):
@@ -774,16 +781,13 @@ def _handle_add_attraction(arguments):
                 "message": "trip_id, day_number, and query are required.",
             }
 
-        gmaps = googlemaps.Client(key=gmaps_key)
-
-        # Use text search + optional location bias
-        search_kwargs = {"query": query}
-        if lat and lng:
-            search_kwargs["location"] = (lat, lng)
-            search_kwargs["radius"] = 80000  # 80 km bias radius
-
         from tools.maps_client import places_text_basic
         if maps_allows("places_rich"):
+            gmaps = googlemaps.Client(key=gmaps_key)
+            search_kwargs = {"query": query}
+            if lat and lng:
+                search_kwargs["location"] = (lat, lng)
+                search_kwargs["radius"] = 80000  # 80 km bias radius
             places_result = gmaps.places(**search_kwargs)
         else:
             # Basic fields only (no photos, ratings or contact data — cost switch)
@@ -814,7 +818,8 @@ def _handle_add_attraction(arguments):
         with engine.begin() as conn:
             schedule_row = conn.execute(
                 text(
-                    "SELECT id, waypoints, overnight_camping_id FROM daily_schedules "
+                    "SELECT id, waypoints, overnight_camping_id, route_polyline "
+                    "FROM daily_schedules "
                     "WHERE trip_id = :tid AND day_number = :day "
                     "LIMIT 1"
                 ),
@@ -830,7 +835,11 @@ def _handle_add_attraction(arguments):
                 }
 
             schedule_id = schedule_row[0]
-            existing_waypoints = schedule_row[1] or []
+            raw_wps = schedule_row[1] or []
+            if isinstance(raw_wps, str):
+                raw_wps = json.loads(raw_wps)
+            existing_waypoints = [dict(w) if isinstance(w, dict) else w for w in raw_wps]
+            route_polyline = schedule_row[3] if len(schedule_row) > 3 else None
 
             types = place.get("types", [])
             from tools.suggest_attractions import CATEGORY_MAP
@@ -859,15 +868,25 @@ def _handle_add_attraction(arguments):
                 # Replace the last waypoint (which is usually the overnight stop or end point)
                 updated_waypoints = existing_waypoints[:-1] + [new_waypoint]
             else:
-                # Insert new attraction before the last waypoint
-                updated_waypoints = existing_waypoints[:-1] + [new_waypoint] + existing_waypoints[-1:]
-            
+                # Interleave new attraction along the day's route (including among hidden via points)
+                is_stay_day = bool(existing_waypoints) and all(
+                    isinstance(w, dict) and w.get("type") == "stay" for w in existing_waypoints
+                )
+                if len(existing_waypoints) >= 2 and not is_stay_day:
+                    from navigation.route_stop_add import insert_in_order
+                    updated_waypoints = insert_in_order(
+                        existing_waypoints, new_waypoint, route_polyline
+                    )
+                else:
+                    updated_waypoints = existing_waypoints + [new_waypoint]
+
+            for i, wp in enumerate(updated_waypoints):
+                if isinstance(wp, dict):
+                    wp["order"] = i
+
             # Recalculate route and save to DB
             update_done = _recalculate_day_route(conn, schedule_id, updated_waypoints)
             if not update_done:
-                for i, wp in enumerate(updated_waypoints):
-                    wp["order"] = i
-
                 conn.execute(
                     text(
                         "UPDATE daily_schedules SET waypoints = CAST(:wps AS jsonb) "
@@ -902,10 +921,13 @@ def _handle_add_attraction(arguments):
         return {"status": "error", "message": f"add_attraction failed: {e}"}
 
 
-def _recalculate_day_route(conn, schedule_id, waypoints):
+def _recalculate_day_route(conn, schedule_id, waypoints, report=None):
     """
     Recalculates the day route using Google Directions API and saves it to the database.
     Optimizes intermediate waypoints if there are any.
+    Pass-through ("via") points of a drawn line that Google can't route through are left
+    out (tools.plan_route.directions_skipping_bad_via) and not saved; `report` (a dict, if
+    given) gets "dropped_via": [{"lat", "lng"}] and "warning".
     Returns True if successfully updated.
     """
     import json
@@ -935,8 +957,52 @@ def _recalculate_day_route(conn, schedule_id, waypoints):
             if not any(w.get("type") == "via" for w in intermediates):
                 directions_kwargs["optimize_waypoints"] = True
 
-        directions = client.directions(**directions_kwargs)
-        
+        from tools.plan_route import directions_skipping_bad_via, off_road_warning
+        directions, dropped = directions_skipping_bad_via(client, directions_kwargs, log_label="day route")
+        if dropped:
+            bad = {(round(p["lat"], 6), round(p["lng"], 6)) for p in dropped}
+            n_via = sum(1 for w in waypoints if w.get("type") == "via")
+            waypoints = [w for w in waypoints if not (
+                w.get("type") == "via" and (round(float(w["lat"]), 6), round(float(w["lng"]), 6)) in bad)]
+            intermediates = waypoints[1:-1]
+            if report is not None:
+                report["dropped_via"] = dropped
+                report["warning"] = off_road_warning(dropped, n_via)
+
+        # Points reached only by a long detour (a pass closed in winter): one more call without them.
+        via_at = [i for i, w in enumerate(waypoints) if w.get("type") == "via" and 0 < i < len(waypoints) - 1]
+        if directions and via_at and not directions_kwargs.get("optimize_waypoints"):
+            from tools.plan_route import directions_without_detours, detour_warning
+            kept_kwargs = {**directions_kwargs, "waypoints": [
+                (f"via:{w['lat']},{w['lng']}" if w.get("type") == "via" else f"{w['lat']},{w['lng']}")
+                for w in waypoints[1:-1]]}
+            directions, skipped = directions_without_detours(
+                client, kept_kwargs, directions, waypoints, via_at, log_label="day route")
+            if skipped:
+                gone = [waypoints[i] for i in skipped]
+                waypoints = [w for i, w in enumerate(waypoints) if i not in set(skipped)]
+                intermediates = waypoints[1:-1]
+                if report is not None:
+                    report["detour_via"] = [{"lat": w["lat"], "lng": w["lng"]} for w in gone]
+                    report["warning"] = " ".join(x for x in (report.get("warning"), detour_warning(gone)) if x)
+
+        # Drawn points reached by an out-and-back spur (a point beside the road): one more call
+        # without them, kept only if shorter (tools.plan_route.directions_without_spurs).
+        if directions and any(w.get("type") == "via" for w in waypoints[1:-1]) \
+                and not directions_kwargs.get("optimize_waypoints"):
+            from tools.plan_route import directions_without_spurs
+            spur_kwargs = {**directions_kwargs, "waypoints": [
+                (f"via:{w['lat']},{w['lng']}" if w.get("type") == "via" else f"{w['lat']},{w['lng']}")
+                for w in waypoints[1:-1]]}
+            directions, spur_gone = directions_without_spurs(client, spur_kwargs, directions, log_label="day route")
+            if spur_gone:
+                gone_keys = {(round(p["lat"], 6), round(p["lng"], 6)) for p in spur_gone}
+                waypoints = [w for w in waypoints if not (
+                    w.get("type") == "via" and (round(float(w["lat"]), 6), round(float(w["lng"]), 6)) in gone_keys)]
+                intermediates = waypoints[1:-1]
+                if report is not None:
+                    report["spur_via"] = spur_gone
+
         if directions:
             route = directions[0]
             legs = route.get("legs", [])
@@ -977,21 +1043,36 @@ def _recalculate_day_route(conn, schedule_id, waypoints):
 
 def _handle_edit_waypoint(arguments):
     """
-    Edit, remove, or move a waypoint from the route.
+    Edit, remove, or move a visible waypoint from the route.
+
+    ``waypoint_index`` refers to the 0-based list of visible stops on the day
+    (excluding hidden ``type == "via"`` route-shaping points), matching the
+    filtered view exposed to the AI model.
     """
     try:
         import json
-        from tools.db import get_engine
         from sqlalchemy import text
+        from navigation.route_stop_add import insert_in_order
+        from tools.db import get_engine
 
         trip_id = arguments.get("trip_id")
         day_number = arguments.get("day_number")
         action = arguments.get("action")
         wp_index = arguments.get("waypoint_index")
-        
+
         if not all([trip_id, day_number, action, wp_index is not None]):
-            return {"status": "error", "message": "trip_id, day_number, action, and waypoint_index are required."}
-            
+            return {
+                "status": "error",
+                "message": "trip_id, day_number, action, and waypoint_index are required.",
+            }
+
+        if isinstance(wp_index, bool):
+            return {"status": "error", "message": f"Invalid waypoint_index {wp_index}."}
+        try:
+            wp_index = int(wp_index)
+        except (TypeError, ValueError):
+            return {"status": "error", "message": f"Invalid waypoint_index {wp_index}."}
+
         engine = get_engine()
         with engine.begin() as conn:
             schedule_row = conn.execute(
@@ -999,25 +1080,42 @@ def _handle_edit_waypoint(arguments):
                     "SELECT id, waypoints FROM daily_schedules "
                     "WHERE trip_id = :tid AND day_number = :day LIMIT 1"
                 ),
-                {"tid": trip_id, "day": day_number}
+                {"tid": trip_id, "day": day_number},
             ).fetchone()
-            
+
             if not schedule_row:
                 return {"status": "error", "message": f"Day {day_number} not found."}
-                
+
             schedule_id = schedule_row[0]
-            waypoints = schedule_row[1] or []
-            
-            if wp_index < 0 or wp_index >= len(waypoints):
+            raw_wps = schedule_row[1] or []
+            if isinstance(raw_wps, str):
+                raw_wps = json.loads(raw_wps)
+            waypoints = [dict(w) if isinstance(w, dict) else w for w in raw_wps]
+
+            visible_indices = [
+                i for i, w in enumerate(waypoints)
+                if isinstance(w, dict) and w.get("type") != "via"
+            ]
+
+            if wp_index < 0 or wp_index >= len(visible_indices):
                 return {"status": "error", "message": f"Invalid waypoint_index {wp_index}."}
-                
-            if wp_index == 0 or wp_index == len(waypoints) - 1:
-                return {"status": "error", "message": "Cannot edit start or end waypoints directly here yet."}
-                
-            wp_to_edit = waypoints[wp_index]
+
+            if len(visible_indices) < 2 or wp_index == 0 or wp_index == len(visible_indices) - 1:
+                return {
+                    "status": "error",
+                    "message": "Cannot edit start or end waypoints directly here yet.",
+                }
+
+            raw_index = visible_indices[wp_index]
+            wp_to_edit = waypoints[raw_index]
+            if wp_to_edit.get("type") == "via":
+                return {
+                    "status": "error",
+                    "message": "Hidden route-shaping points cannot be edited.",
+                }
 
             if action == "remove":
-                waypoints.pop(wp_index)
+                waypoints.pop(raw_index)
                 update_done = _recalculate_day_route(conn, schedule_id, waypoints)
                 if not update_done:
                     for i, wp in enumerate(waypoints):
@@ -1028,22 +1126,29 @@ def _handle_edit_waypoint(arguments):
                     )
                 return {
                     "status": "success",
+                    "trip_id": trip_id,
                     "message": f"Removed waypoint '{wp_to_edit.get('label')}' from day {day_number}.",
                 }
 
             if action == "replace":
-                # Replace the waypoint with a new POI supplied by the caller.
+                # Replace the visible waypoint with a new POI supplied by the caller.
+                new_type = arguments.get("type", wp_to_edit.get("type", "attraction"))
+                if new_type == "via":
+                    return {
+                        "status": "error",
+                        "message": "Cannot replace a waypoint with a hidden 'via' point.",
+                    }
                 new_label = arguments.get("label") or wp_to_edit.get("label", "Waypoint")
                 new_wp = {
-                    "order": wp_index,
-                    "type": arguments.get("type", wp_to_edit.get("type", "attraction")),
+                    "order": raw_index,
+                    "type": new_type,
                     "label": new_label,
                     "lat": arguments.get("lat", wp_to_edit.get("lat")),
                     "lng": arguments.get("lng", wp_to_edit.get("lng")),
                     "place_id": arguments.get("place_id", wp_to_edit.get("place_id")),
                     "notes": arguments.get("notes", "Replaced by AI"),
                 }
-                waypoints[wp_index] = new_wp
+                waypoints[raw_index] = new_wp
                 update_done = _recalculate_day_route(conn, schedule_id, waypoints)
                 if not update_done:
                     for i, wp in enumerate(waypoints):
@@ -1054,19 +1159,20 @@ def _handle_edit_waypoint(arguments):
                     )
                 return {
                     "status": "success",
+                    "trip_id": trip_id,
                     "message": f"Replaced waypoint with '{new_label}' on day {day_number}.",
                 }
 
             if action == "move":
                 target_day = arguments.get("target_day_number")
-                if not target_day or target_day == day_number:
+                if not target_day or int(target_day) == int(day_number):
                     return {
                         "status": "error",
                         "message": "target_day_number is required and must differ from the source day.",
                     }
 
                 # Remove from the source day.
-                moved_wp = waypoints.pop(wp_index)
+                moved_wp = waypoints.pop(raw_index)
                 source_updated = _recalculate_day_route(conn, schedule_id, waypoints)
                 if not source_updated:
                     for i, wp in enumerate(waypoints):
@@ -1076,17 +1182,17 @@ def _handle_edit_waypoint(arguments):
                         {"wps": json.dumps(waypoints), "sid": str(schedule_id)},
                     )
 
-                # Append to the target day.
+                # Insert into the target day before its end/campsite, interleaved with any via points.
                 target_row = conn.execute(
                     text(
-                        "SELECT id, waypoints FROM daily_schedules "
+                        "SELECT id, waypoints, route_polyline FROM daily_schedules "
                         "WHERE trip_id = :tid AND day_number = :day LIMIT 1"
                     ),
                     {"tid": trip_id, "day": target_day},
                 ).fetchone()
                 if not target_row:
-                    # Roll back the removal by re-inserting the waypoint.
-                    waypoints.insert(wp_index, moved_wp)
+                    # Roll back the removal by re-inserting at the original raw position.
+                    waypoints.insert(raw_index, moved_wp)
                     for i, wp in enumerate(waypoints):
                         wp["order"] = i
                     conn.execute(
@@ -1099,19 +1205,33 @@ def _handle_edit_waypoint(arguments):
                     }
 
                 target_id = target_row[0]
-                target_wps = target_row[1] or []
-                moved_wp["order"] = len(target_wps)
-                target_wps.append(moved_wp)
+                raw_target_wps = target_row[1] or []
+                if isinstance(raw_target_wps, str):
+                    raw_target_wps = json.loads(raw_target_wps)
+                target_wps = [dict(w) if isinstance(w, dict) else w for w in raw_target_wps]
+                target_polyline = target_row[2] if len(target_row) > 2 else None
+
+                is_stay_day = bool(target_wps) and all(
+                    isinstance(w, dict) and w.get("type") == "stay" for w in target_wps
+                )
+                if len(target_wps) >= 2 and not is_stay_day:
+                    target_wps = insert_in_order(target_wps, moved_wp, target_polyline)
+                else:
+                    target_wps.append(moved_wp)
+
+                for i, wp in enumerate(target_wps):
+                    if isinstance(wp, dict):
+                        wp["order"] = i
+
                 target_updated = _recalculate_day_route(conn, target_id, target_wps)
                 if not target_updated:
-                    for i, wp in enumerate(target_wps):
-                        wp["order"] = i
                     conn.execute(
                         text("UPDATE daily_schedules SET waypoints = CAST(:wps AS jsonb) WHERE id = :sid"),
                         {"wps": json.dumps(target_wps), "sid": str(target_id)},
                     )
                 return {
                     "status": "success",
+                    "trip_id": trip_id,
                     "message": f"Moved '{moved_wp.get('label')}' from day {day_number} to day {target_day}.",
                 }
 
@@ -1119,7 +1239,7 @@ def _handle_edit_waypoint(arguments):
                 "status": "error",
                 "message": f"Action '{action}' not supported.",
             }
-            
+
     except Exception as e:
         return {"status": "error", "message": f"edit_waypoint failed: {e}"}
 
@@ -1683,7 +1803,10 @@ OPENAI_TOOL_DEFINITIONS = [
                     },
                     "waypoint_index": {
                         "type": "integer",
-                        "description": "The order index of the waypoint to edit (0 is start).",
+                        "description": (
+                            "0-based position of the waypoint in the day's visible stops list "
+                            "(0 is start; hidden route-shaping 'via' points are excluded)."
+                        ),
                     },
                     "target_day_number": {
                         "type": "integer",
@@ -1700,11 +1823,19 @@ OPENAI_TOOL_DEFINITIONS = [
             "name": "find_route_stops",
             "description": (
                 "Where and when to stop along the planned route for fuel (kind 'fuel'), EV charging "
-                "('ev_charging') or lunch ('restaurant'). Times assume departure at 09:00 and the "
+                "('ev_charging') or food ('restaurant': whenever the user wants to eat, any time of "
+                "day; by default places along the whole day, with at = the time they name). Times assume "
+                "departure at 09:00 and the "
                 "vehicle's range. Leave vehicle out to use the van the user is remembered to travel in "
                 "(diesel T6.1 if unknown); set it only when the user names another one. Returns per day the planned time, the reason "
                 "and up to 3 places (Google Places) nearest to the route. Tell the user the time and "
-                "the best option per stop; add one only when the user wants it (add_route_stop)."
+                "the best option per stop; add one only when the user wants it (add_route_stop). "
+                "Food is always searched; fuel / charging with query too, also on days that need no stop "
+                "(then along the whole day): do not ask whether to look anyway, just call it. "
+                "Never repeat a call with the same arguments after its result (it gives the same answer); "
+                "if nothing was found, offer another day or near=<a town on the route>, or say so plainly. "
+                "A place with its own eta: use that eta for add_route_stop. A stay day (day_number) is "
+                "searched around the campsite; those places can only be told, not added."
             ),
             "parameters": {
                 "type": "object",
@@ -1718,7 +1849,16 @@ OPENAI_TOOL_DEFINITIONS = [
                     "query": {"type": "string", "description": (
                         "A name, brand or cuisine the user asked for, e.g. \"McDonald's\", \"Shell\", "
                         "\"IONITY\", \"pizza\". Pass it whenever the user names one; then only matching "
-                        "places are returned (up to 30 km from the stop point).")},
+                        "places are returned (up to 30 km from the stop point). Only what to look for: "
+                        "a town (\"McDonald's in Munich\") goes in near, not here.")},
+                    "at": {"type": "string", "description": (
+                        "Food only: the time the user wants to eat, HH:MM (\"something to eat around 3 pm\" "
+                        "-> \"15:00\"). Leave out when they name no time.")},
+                    "near": {"type": "string", "description": (
+                        "A town or place the user wants the stop at or near (\"near Leipzig\", \"in Munich\"), "
+                        "e.g. \"Leipzig\". Searches around it; the result says which day's route passes "
+                        "closest and how far off it is (far_from_route: tell the user, offer to change the "
+                        "route; it is not changed here).")},
                 },
                 "required": ["kind"],
             },
@@ -1729,7 +1869,7 @@ OPENAI_TOOL_DEFINITIONS = [
         "function": {
             "name": "add_route_stop",
             "description": (
-                "Add a fuel / charging / lunch place from find_route_stops results to its day "
+                "Add a fuel / charging / food place from find_route_stops results to its day "
                 "(exact name, lat, lng from the results; eta = the planned time). Saved trips only."
             ),
             "parameters": {

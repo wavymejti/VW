@@ -15,6 +15,18 @@ from googlemaps.convert import decode_polyline
 SNAP_KM = 20.0
 # A day longer than this after the change gets a warning.
 LONG_DAY_HOURS = 8.0
+# A day longer than this after the change is not saved at all (the change is rolled back).
+MAX_DAY_HOURS = LONG_DAY_HOURS * 1.5
+# A night (the campsite a day ends at) farther than this from the drawn line is "skipped": the
+# line doesn't pass it, and keeping it would mean driving out to the line and back each day
+# (the 7031 km / 82.5 h zigzag of 2 Dec 2026). 50 km: a finger on a zoomed-out map is off by
+# 15-20 px x 2-3 km/px, and a detour of up to ~2 x 50 km to reach a kept campsite is still a
+# reasonable day; farther than that it is a different route, not a change.
+SKIP_NIGHT_KM = 50.0
+# The line's two ends become pass-through points only when they are this close to the route and
+# at least this far from the start / end of their day; otherwise Google would drive out to a
+# finger tip next to the road or turn round right at the campsite.
+END_VIA_KM = 5.0
 
 
 class ReshapeError(ValueError):
@@ -48,14 +60,51 @@ def _route_points(days):
     return pts
 
 
-def _project(pts, lat, lng):
-    """Nearest route point: (distance km, km along the trip, day index)."""
+def _project(pts, lat, lng, lo_km=None, hi_km=None):
+    """Nearest route point (only between lo_km and hi_km along the trip, if given):
+    (distance km, km along the trip, day index)."""
     best = None
     for p_lat, p_lng, km, day in pts:
+        if (lo_km is not None and km < lo_km) or (hi_km is not None and km > hi_km):
+            continue
         d = _km(lat, lng, p_lat, p_lng)
         if best is None or d < best[0]:
             best = (d, km, day)
     return best
+
+
+def _km_to_line(lat, lng, line):
+    """Shortest distance (km) from a point to a polyline [{"lat", "lng"}] (flat-earth locally)."""
+    import math
+    kx = 111.32 * math.cos(math.radians(lat))
+    ky = 110.57
+    best = None
+    for p, q in zip(line, line[1:] or line):
+        ax, ay = (p["lng"] - lng) * kx, (p["lat"] - lat) * ky
+        bx, by = (q["lng"] - lng) * kx, (q["lat"] - lat) * ky
+        dx, dy = bx - ax, by - ay
+        seg = dx * dx + dy * dy
+        t = 0.0 if not seg else max(0.0, min(1.0, -(ax * dx + ay * dy) / seg))
+        d = math.hypot(ax + t * dx, ay + t * dy)
+        best = d if best is None else min(best, d)
+    return best
+
+
+def _day_no(days, i):
+    return days[i].get("day_number") or i + 1
+
+
+def _skipped_nights(days, stroke, from_day, to_day):
+    """Day indexes between from_day and to_day whose night (end campsite) the line doesn't pass."""
+    out = []
+    for d in range(from_day, to_day):
+        wps = days[d]["waypoints"]
+        if _is_stay(wps) or not wps:
+            continue
+        night = wps[-1]
+        if _km_to_line(float(night["lat"]), float(night["lng"]), stroke) > SKIP_NIGHT_KM:
+            out.append(d)
+    return out
 
 
 def plan_reshape(days, stroke):
@@ -87,12 +136,15 @@ def plan_reshape(days, stroke):
     if b[1] - a[1] < 2:
         raise ReshapeError("too_short", "The line starts and ends at the same place on the route.")
 
-    # Each drawn point gets a place along the trip in proportion to how far along the line it is.
-    lengths = [0.0]
-    for p, q in zip(stroke, stroke[1:]):
-        lengths.append(lengths[-1] + _km(p["lat"], p["lng"], q["lat"], q["lng"]))
-    total = lengths[-1] or 1.0
-    targets = [a[1] + (b[1] - a[1]) * (l / total) for l in lengths]
+    from_day, to_day = a[2], b[2]
+    skipped = _skipped_nights(days, stroke, from_day, to_day)
+    if skipped:
+        first, last = _day_no(days, skipped[0]), _day_no(days, skipped[-1])
+        span = f"day {first}" if first == last else f"days {first}–{last}"
+        raise ReshapeError(
+            "skips_nights",
+            f"The line skips the nights on {span}. Use 'New route' to plan along this line, "
+            "or draw a change within one or two days.")
 
     ranges = {}
     for _, _, km, day in pts:
@@ -105,10 +157,29 @@ def plan_reshape(days, stroke):
             return min(inside)
         return min(ranges, key=lambda d: min(abs(km - ranges[d][0]), abs(km - ranges[d][1])))
 
-    new_via = {}
-    for p, km in zip(stroke, targets):
-        new_via.setdefault(day_for(km), []).append((km, {"type": "via", "label": "via",
-                                                        "lat": p["lat"], "lng": p["lng"]}))
+    def near_day_end(p, day):
+        wps = days[day]["waypoints"]
+        return any(_km(p["lat"], p["lng"], float(w["lat"]), float(w["lng"])) < END_VIA_KM
+                   for w in (wps[0], wps[-1]))
+
+    # Each drawn point goes to the day it lies next to: its nearest route point, looked for only
+    # ahead of the previous point (a loop in the line can't send a point back across a night).
+    new_via, prev_km = {}, a[1]
+    last = len(stroke) - 1
+    for i, p in enumerate(stroke):
+        if i == 0:
+            proj = a
+        elif i == last:
+            proj = b
+        else:
+            proj = _project(pts, p["lat"], p["lng"], lo_km=prev_km, hi_km=b[1]) or (0.0, prev_km, from_day)
+        km = max(proj[1], prev_km)
+        prev_km = km
+        day = proj[2] if i in (0, last) else day_for(km)
+        if i in (0, last) and (proj[0] > END_VIA_KM or near_day_end(p, day)):
+            continue  # a finger tip next to the road or at the campsite: not a place to drive to
+        new_via.setdefault(day, []).append((km, {"type": "via", "label": "via",
+                                                 "lat": p["lat"], "lng": p["lng"]}))
     affected = set(new_via) | {d for d, (lo, hi) in ranges.items() if hi >= a[1] and lo <= b[1]}
 
     changed = {}
@@ -124,7 +195,7 @@ def plan_reshape(days, stroke):
         items += new_via.get(d, [])
         items.sort(key=lambda x: x[0])
         changed[d] = [start, *[w for _, w in items], end]
-    return {"days": changed, "from_day": a[2], "to_day": b[2]}
+    return {"days": changed, "from_day": from_day, "to_day": to_day}
 
 
 def reshape_route(trip_id, stroke):
@@ -144,24 +215,47 @@ def reshape_route(trip_id, stroke):
         return {"status": "error", "code": "not_saved",
                 "message": "This trip isn't saved, so part of it can't be changed. Plan it along the line instead."}
     engine = get_engine()
-    with engine.begin() as conn:
-        rows = conn.execute(text(
-            "SELECT id, day_number, waypoints, route_polyline FROM daily_schedules "
-            "WHERE trip_id = :tid ORDER BY day_number"), {"tid": trip_id}).fetchall()
-        days = [{"id": str(r[0]), "day_number": r[1],
-                 "waypoints": r[2] if isinstance(r[2], list) else json.loads(r[2] or "[]"),
-                 "route_polyline": r[3]} for r in rows]
-        try:
+    try:
+        with engine.begin() as conn:
+            rows = conn.execute(text(
+                "SELECT id, day_number, waypoints, route_polyline FROM daily_schedules "
+                "WHERE trip_id = :tid ORDER BY day_number"), {"tid": trip_id}).fetchall()
+            days = [{"id": str(r[0]), "day_number": r[1],
+                     "waypoints": r[2] if isinstance(r[2], list) else json.loads(r[2] or "[]"),
+                     "route_polyline": r[3]} for r in rows]
             plan = plan_reshape(days, stroke)
-        except ReshapeError as e:
-            return {"status": "error", "code": e.code, "message": str(e)}
-        for i, wps in plan["days"].items():
-            if not _recalculate_day_route(conn, days[i]["id"], [dict(w) for w in wps]):
-                raise RuntimeError(f"Directions failed for day {days[i]['day_number']}")
+            off_road = []  # (day number, warning) for drawn points Google could not route through
+            for i, wps in plan["days"].items():
+                report = {}
+                ok = _recalculate_day_route(conn, days[i]["id"], [dict(w) for w in wps], report=report)
+                if ok and report.get("warning"):
+                    off_road.append((days[i]["day_number"], report["warning"]))
+                if not ok:
+                    # Google found no road along the line (ZERO_RESULTS). Raising rolls back the
+                    # days already recalculated in this transaction.
+                    raise ReshapeError(
+                        "no_route",
+                        f"Google found no road along your line on day {days[i]['day_number']}. "
+                        "Draw the line along roads, or change a shorter stretch.")
+            hours = []
+            for i in sorted(plan["days"]):
+                h = conn.execute(text("SELECT driving_hours FROM daily_schedules WHERE id = :sid"),
+                                 {"sid": days[i]["id"]}).scalar()
+                hours.append((days[i]["day_number"], h))
+            too_long = [(n, float(h)) for n, h in hours if h is not None and float(h) > MAX_DAY_HOURS]
+            if too_long:
+                n, h = max(too_long, key=lambda x: x[1])
+                raise ReshapeError(
+                    "long_day",
+                    f"With this line day {n} would be about {h:.1f} h of driving (more than "
+                    f"{MAX_DAY_HOURS:.0f} h), so the route was not changed. Draw a shorter detour, "
+                    "or use 'New route' to plan along this line.")
+    except ReshapeError as e:
+        return {"status": "error", "code": e.code, "message": str(e)}
 
     data = get_trip_data(trip_id) or {}
     numbers = [days[i]["day_number"] for i in sorted(plan["days"])]
-    warnings = []
+    warnings = [f"Day {n}: {w}" for n, w in sorted(off_road)]
     for d in data.get("daily_schedules") or []:
         if d.get("day_number") in numbers and (d.get("driving_hours") or 0) > LONG_DAY_HOURS:
             warnings.append(f"Day {d['day_number']} is now about {d['driving_hours']:.1f} h of driving.")

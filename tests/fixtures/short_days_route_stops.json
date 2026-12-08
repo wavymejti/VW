@@ -1,0 +1,44 @@
+[
+ {
+  "trip": "cf708af5",
+  "day_number": 2,
+  "driving_hours": 3.2,
+  "driving_km": 315.3,
+  "waypoints": [
+   {
+    "type": "start",
+    "label": "Campingplatz ICANOS",
+    "lat": 52.277217,
+    "lng": 13.017136
+   },
+   {
+    "type": "camping",
+    "label": "Zella-Mehlis, 5 An der Quelle",
+    "lat": 50.643561,
+    "lng": 10.684051
+   }
+  ],
+  "route_polyline": "cva~H_gnnA{|@lTcg@wd@i^_OmC}b@zHP_Eth@cOl|@yCbyAz@|fDri@v|D`h@deD|b@dTxq@dPxe@pLjk@vKbb@aD`m@}Xxy@y]lq@dEroAfmAtdBjlBzc@dr@lVpnArKjo@~f@ncAde@to@~[f{@tZvqBjSruAdXb|@dv@paAzc@hi@~}@nfAxh@fo@bn@rw@jf@dsAz\\pdAxbAxdB|~@fnBpz@dqAfr@js@|{@`i@bqAf|@pb@lcAv]dz@v\\t[hd@b`Bpb@zi@dY|y@r~@lbC`pBfvCzi@vnAjn@reCjm@xbDreAjiChe@dZ~l@dRbmAda@x~@|Zvn@do@tt@xjBz^ll@~ZlWnvAtjAn_AjiAldAbqDjg@j{Az_@ft@xfA`s@p{@no@xw@zw@po@j_Arq@peAh_A`u@xm@l^ju@~fAjv@rfBlx@rz@bxB`tAtwC~`@jwCz[boElf@|kBpYxqAj`@|aCbu@zz@pBxpA}b@r`@iH~e@lFhjArOb[uFnoAc]rl@yOj{BeKjoBg]hrAmw@~t@ySzgAsHxwArg@~hDfaB`{C`tApfAgLfqAqYlaAgLfzAhQ~iBpfAbvArlAldC`gClhCr_EfkAzfCnmAnuBjkCriCjvBbaCnh@nn@xl@~_@veDdyBd~B~nB~dCxnBzm@rKxzCt@f`CpD`~@t]p_A|h@rgAdMfnAnh@thCrsAxnApz@~a@ppAx[hqBr_@~zAdbArg@~k@``Bfn@fo@~c@nFta@cG~gAgS`~@uLxbCiSn`AiIlTbE`Jr\\nOvcDnS||Bhh@jyCvM|vAmG|bA_Shk@kR~f@uHhu@mKtqC{K`gDpJtbDgYpyDzEpp@de@jeAnNrj@Wfg@sSrlBu[bxChI|fBnKv`A_J|jAqu@tgC}g@znCeXftA{a@|gAst@vwAss@zv@{aBtsC_ThxABvqCoVnkBoIhwBuZr}EkNtaItEnpCbM|`BrWvbBp[~|@hl@x{@|k@heBvShlB|j@|cDlTt_C`DfrB`NdqD`\\`bEtm@|jEnE~^qEfFzBea@xMucBdd@sy@`_CcqBfr@aj@xaA_[vlArFj`A~\\~z@rZzn@jHjr@{Ftw@aUxeBu@|mAcDja@rAr\\~Sdj@r}@py@xa@lhAb`Azg@~|@tSfs@tFfu@uNn`BqGv|AhLhmAtE~xAuSnjAgi@~sAmYpjAc@vo@bL~u@l\\~mAjJdoAzKvjC`Htk@h{@|bDtmAhgD~u@b{AbZthAtTrp@l`@zYnlBmGbo@sAlN|Jc@tOeKfCdAtF"
+ },
+ {
+  "trip": "5e6fca98",
+  "day_number": 3,
+  "driving_hours": 3.7,
+  "driving_km": 350.0,
+  "waypoints": [
+   {
+    "type": "start",
+    "label": "Wohnmobilstellplatz Herzebrock-Clarholz",
+    "lat": 51.888357,
+    "lng": 8.245112
+   },
+   {
+    "type": "camping",
+    "label": "Floreffe, 31 Rue des Déportés",
+    "lat": 50.43409,
+    "lng": 4.75654
+   }
+  ],
+  "route_polyline": "ulu{Hekiq@|EuWyDww@nLww@sTeo@gEyTbEiMfg@sAnRqU`D{@}Lyf@`Gy`@|l@}g@p}@q}@x_@ii@tMmCbO`O|YjqAnb@h~Bde@njBn]`_Eph@zxGrbAxxFjk@xaChRbeBznAblGfqAr{GlZfrAvi@hk@xdBb|@vlB~`Azz@f`@r`@fCbt@tBzv@xSteAxnA|hAbvAhg@zkAtyC|qCjqBnoHlRzrChMluDjbA`~Iz|@niGdBtwBiIzg@fOzLjQiJlr@zMnd@r\\vlAxiArx@fMbiCzQ|iCha@reA~h@tz@nnAbz@dfAr_@j_Ah`@d~@pp@rz@deAjyEfe@`uBhn@ta@trAbb@~[xx@v}@rrAbg@``B~b@`zCbb@nqBbn@nv@l}@zd@fg@raB|cA~dD`XdnB|a@tv@r_@reBlm@rzAtlA|bChUd~A~l@dyBpb@d}@~r@xa@r~@lVdV~K~[uCtp@aJhYr]hYxRfPnc@fy@xeB|\\pVze@aFrt@_Yr[fBz]yb@lc@g}@lb@}c@~n@oA`bApaAjn@p^l_BwJpr@nXnw@xu@b_@jpBps@hv@xPva@d`@dTxl@pg@ru@|jDnz@jhAzk@~Kp|@j[pjAfw@`b@fyAdT`lBzNprAd`@fiA|rAzyEffAduF?jaCnGb_Al^zx@xz@vfBbwAvlDd|@pfBr_AhiE`s@~aAze@|Knp@aBh`B`DfnApAnv@bNlHhi@}PtfGtGdeDzSdeBvy@rhAvh@`q@|Sbz@j`@tsBfc@veA`]nsB_MdbCaBxeBpm@vmAttA~bEz}AztFzp@~_CtLft@uCfw@m]nkBpYxmBthAhbHf@drGrMnkIlIbdDrMtyCba@vrJ`}@zaCdm@bdCbIxmAiDb\\nIqFrk@nE~l@qLl`@mY~]oJjq@fKnm@bz@xq@tyAhyArfAp}Azr@`}@~fB~mB~mFjs@njBh}DliGzl@xfAv]|vBuPdmIhjAh{PjT|uG\\rlDsOjfDw`AfdCs`CjbE}t@znBu}@npE_MxiBfXpfBff@ntBvZtpCdWzrGn@frDnF|XdVIju@iH`[~Yz\\vx@bhAbbCbb@jmAxrAhvEnS~lDxb@~dDzk@p~Bho@zkDfWpzKvj@xwCvg@juAvpAjzEvbDfcHl]|gApHvtCsMdxHhLhvDhD|sCwOrhB~FjoC~j@`aC|HrbE|g@tjCl{@lhE|m@|yClPt~@aAvg@kBnKxAxHdMoH|AAZkAbn@aa@rU|i@bp@zv@ri@rx@`mAl@h^kAf_@`GfGxYrm@``@bHnG"
+ }
+]

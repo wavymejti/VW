@@ -78,7 +78,8 @@ def extend_route(trip_id, stroke, end_label=None, extra_days=None, dest_days=0):
                    "lat": stroke[-1]["lat"], "lng": stroke[-1]["lng"]}
     via = stroke[1:-1][:MAX_VIA]
     dest_days = max(0, int(dest_days or 0))
-    if extra_days in (None, ""):
+    auto_days = extra_days in (None, "")
+    if auto_days:
         extra_days = estimate_days(night, destination, [], False, dest_days, via_points=via)
     extra_days = max(1, min(int(extra_days), 60))
     start = _as_date(last.get("date")) + timedelta(days=1)
@@ -87,6 +88,10 @@ def extend_route(trip_id, stroke, end_label=None, extra_days=None, dest_days=0):
         origin=night, destination=destination, num_days=extra_days,
         start_date=start.isoformat(), via_points=via,
         stays=[{"label": None, "days": dest_days}] if dest_days else None,
+        # "Extra days = Auto" is only an estimate: let the planner add days rather than fail.
+        more_days_if_needed=auto_days,
+        # The drawn line is a corridor on the main roads, not points to hit (tools/plan_route.py).
+        fit_drawn_line=True,
     )
     if leg.get("status") != "success":
         return {"status": "error", "code": "plan_failed",

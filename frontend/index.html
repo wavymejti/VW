@@ -218,6 +218,12 @@
                                 <span>Days at destination</span>
                                 <select id="tf-dest-stay"></select>
                             </label>
+                            <label class="tf-field tf-field-small tf-field-drive"><span data-i18n="tf_drive_per_day">Driving per day</span>
+                                <span class="tf-drive">
+                                    <input type="number" id="tf-drive" min="1" max="12" step="0.5" inputmode="decimal" placeholder="Auto (6 h)" data-i18n-placeholder="tf_drive_auto">
+                                    <select id="tf-drive-unit" aria-label="Unit"><option value="h">h</option><option value="km">km</option></select>
+                                </span>
+                            </label>
                         </div>
 
                         <div class="tf-error" id="tf-error" role="alert" hidden></div>
@@ -334,8 +340,8 @@
                     <span class="btn-label" data-i18n="map_btn_attractions">Atrakcje</span>
                     <span class="attractions-badge" id="attractions-count-badge" style="display:none;">0</span>
                 </button>
-                <!-- Fuel / EV charging / lunch stops along the route (Google Places basic fields; app.js: initRouteStops) -->
-                <button class="map-control-btn" id="btn-route-stops" aria-label="Stops on the way" title="Fuel, charging and lunch stops" hidden>
+                <!-- Fuel / EV charging / food stops along the route (Google Places basic fields; app.js: initRouteStops) -->
+                <button class="map-control-btn" id="btn-route-stops" aria-label="Stops on the way" title="Fuel, charging and food stops" hidden>
                     <span style="font-size: 1.1rem; line-height: 1;">⛽</span>
                     <span class="btn-label">Stops</span>
                 </button>
@@ -359,20 +365,21 @@
                 <div class="legend-item"><span class="legend-line" style="background:#001E50"></span> <span data-i18n="legend_outbound_route">Trasa dojazdowa</span></div>
                 <div class="legend-item"><span class="legend-line" style="background:#E65100"></span> <span data-i18n="legend_return_route">Trasa powrotna</span></div>
                 <div class="legend-item"><span class="legend-stage-dot">D1</span> <span data-i18n="legend_day_stages">Etapy dni (D1, D2...)</span></div>
-                <div class="legend-item"><span class="legend-dot" style="background:#00875A"></span> <span data-i18n="legend_camping">Kemping</span></div>
-                <div class="legend-item"><span class="legend-dot" style="background:#F9A825"></span> <span data-i18n="legend_attraction">⭐ Atrakcja</span></div>
-                <div class="legend-item"><span class="legend-dot" style="background:#001E50"></span> <span>📍 Place on the route</span></div>
-                <div class="legend-item"><span class="legend-dot" style="background:#C62828"></span> <span data-i18n="legend_photo">Zdjęcie</span></div>
+                <!-- Map layer toggles (app.js: initMapLegendToggles). Highlights are off until clicked. -->
+                <button type="button" class="legend-item legend-toggle" data-layer="campsite" aria-pressed="true"><span class="legend-dot" style="background:#00875A"></span> <span data-i18n="legend_camping">Kemping</span></button>
+                <button type="button" class="legend-item legend-toggle" data-layer="highlight" aria-pressed="false"><span class="legend-dot" style="background:#F9A825"></span> <span data-i18n="legend_attraction">⭐ Atrakcja</span></button>
+                <button type="button" class="legend-item legend-toggle" data-layer="place" aria-pressed="true"><span class="legend-dot" style="background:#001E50"></span> <span data-i18n="legend_route_place">📍 Punkt na trasie</span></button>
+                <button type="button" class="legend-item legend-toggle" data-layer="photo" aria-pressed="true"><span class="legend-dot" style="background:#C62828"></span> <span data-i18n="legend_photo">Zdjęcie</span></button>
             </div>
 
-            <!-- Fuel / charging / lunch stops panel -->
+            <!-- Fuel / charging / food stops panel -->
             <div class="stops-panel" id="stops-panel" hidden>
                 <button type="button" class="draw-route-close" id="btn-stops-close" aria-label="Close">×</button>
                 <div class="stops-title">Stops on the way</div>
                 <div class="draw-mode" id="stops-kinds" role="radiogroup" aria-label="Stop type">
                     <button type="button" class="draw-mode-btn" data-kind="fuel" role="radio">⛽ Fuel</button>
                     <button type="button" class="draw-mode-btn" data-kind="ev_charging" role="radio">🔌 Charging</button>
-                    <button type="button" class="draw-mode-btn" data-kind="restaurant" role="radio">🍽️ Lunch</button>
+                    <button type="button" class="draw-mode-btn" data-kind="restaurant" role="radio" data-i18n="stops_kind_food">🍽️ Food</button>
                 </div>
                 <div class="tf-row">
                     <label class="tf-field tf-field-small"><span>Vehicle</span>
@@ -395,6 +402,11 @@
             <div class="draw-route-panel" id="draw-route-panel" hidden>
                 <button type="button" class="draw-route-close" id="btn-draw-cancel" aria-label="Stop drawing">×</button>
                 <div class="draw-route-hint" id="draw-route-hint">✏️ Draw your route with one finger, from the start to the destination.</div>
+                <!-- Zoom while drawing, until the first touch (the drawing layer covers Google's zoom control) -->
+                <div class="draw-zoom" id="draw-zoom" role="group" aria-label="Zoom the map" hidden>
+                    <button type="button" class="draw-zoom-btn" data-zoom="1" aria-label="Zoom in">+</button>
+                    <button type="button" class="draw-zoom-btn" data-zoom="-1" aria-label="Zoom out">−</button>
+                </div>
                 <div class="draw-route-summary" id="draw-route-summary" hidden>
                     <div class="draw-route-ends"><strong id="draw-from">…</strong> → <strong id="draw-to">…</strong></div>
                     <div class="draw-mode" id="draw-mode" role="radiogroup" aria-label="What the line does" hidden>
@@ -402,10 +414,15 @@
                         <button type="button" class="draw-mode-btn" data-mode="extend" role="radio">Extend the trip</button>
                         <button type="button" class="draw-mode-btn" data-mode="new" role="radio">New route</button>
                     </div>
+                    <!-- New route from a point on the saved trip: keep the trip's start (app.js: _keepStartPlan) -->
+                    <div class="draw-mode" id="draw-keep" role="radiogroup" aria-label="Where the new route starts" hidden>
+                        <button type="button" class="draw-mode-btn" data-keep="1" role="radio">From the trip's start</button>
+                        <button type="button" class="draw-mode-btn" data-keep="0" role="radio">Only the line</button>
+                    </div>
                     <div class="draw-route-note" id="draw-route-note"></div>
                     <div class="tf-row" id="draw-new-fields">
                         <label class="tf-field tf-field-small" id="draw-start-wrap"><span>Start</span><input type="date" id="draw-start"></label>
-                        <label class="tf-field tf-field-small"><span id="draw-days-label">Days in total</span><input type="number" id="draw-days" min="1" max="60" placeholder="Auto"></label>
+                        <label class="tf-field tf-field-small" id="draw-days-wrap"><span id="draw-days-label">Days in total</span><input type="number" id="draw-days" min="1" max="60" placeholder="Auto"></label>
                         <label class="tf-field tf-field-small"><span>Days at destination</span>
                             <select id="draw-dest-days">
                                 <option value="0">None</option><option value="1">1 day</option><option value="2">2 days</option>
@@ -413,6 +430,12 @@
                                 <option value="7">7 days</option><option value="10">10 days</option><option value="14">14 days</option>
                             </select>
                         </label>
+                        <label class="tf-field tf-field-small tf-field-drive"><span data-i18n="tf_drive_per_day">Driving per day</span>
+                            <span class="tf-drive">
+                                <input type="number" id="draw-drive" min="1" max="12" step="0.5" inputmode="decimal" placeholder="Auto (6 h)" data-i18n-placeholder="tf_drive_auto">
+                                <select id="draw-drive-unit" aria-label="Unit"><option value="h">h</option><option value="km">km</option></select>
+                            </span>
+                            </label>
                     </div>
                     <div class="tf-error" id="draw-error" role="alert" hidden></div>
                     <div class="draw-route-actions">
@@ -427,6 +450,12 @@
                 <span id="campsite-review-text">🏕️ Campsites are picked for your nights</span>
                 <button type="button" class="campsite-review-btn" id="btn-review-campsites">Review campsites</button>
                 <button type="button" class="campsite-review-close" id="btn-dismiss-campsite-bar" aria-label="Close">×</button>
+            </div>
+
+            <!-- Warnings of a map edit (long days, skipped points): visible while the chat is closed -->
+            <div class="route-warning-bar" id="route-warning-bar" role="status" hidden>
+                <span id="route-warning-text"></span>
+                <button type="button" class="campsite-review-close" id="btn-dismiss-route-warning" aria-label="Close">×</button>
             </div>
 
             <!-- Floating Chat Bubble on Map -->
@@ -916,13 +945,13 @@
                 <!-- Cards rendered dynamically -->
             </div>
 
-            <!-- Fuel / charging / lunch stops of this day (app.js: renderDayStopsForModal) -->
+            <!-- Fuel / charging / food stops of this day (app.js: renderDayStopsForModal) -->
             <div class="day-stops-modal-section" id="day-stops-modal-section" hidden>
                 <h4 id="day-stops-modal-title" class="day-stops-modal-title">🛣️ Stops on the way</h4>
                 <div class="draw-mode day-stops-kinds" id="day-stops-kinds" role="radiogroup" aria-label="Stop type">
                     <button type="button" class="draw-mode-btn" data-kind="fuel" role="radio">⛽ Fuel</button>
                     <button type="button" class="draw-mode-btn" data-kind="ev_charging" role="radio">🔌 Charging</button>
-                    <button type="button" class="draw-mode-btn" data-kind="restaurant" role="radio">🍽️ Lunch</button>
+                    <button type="button" class="draw-mode-btn" data-kind="restaurant" role="radio" data-i18n="stops_kind_food">🍽️ Food</button>
                 </div>
                 <div class="day-stops-note" id="day-stops-note"></div>
                 <div class="day-stops-list" id="day-stops-list"></div>
@@ -1066,7 +1095,7 @@
 <script src="/static/app.js"></script>
 <!-- Google Maps JavaScript SDK -->
 {% if google_maps_key %}
-<script src="https://maps.googleapis.com/maps/api/js?key={{ google_maps_key }}&libraries=places,geometry&callback=initMap" async defer></script>
+<script src="https://maps.googleapis.com/maps/api/js?key={{ google_maps_key }}&libraries=places,geometry&language=en&callback=initMap" async defer></script>
 {% endif %}
 
 </body>

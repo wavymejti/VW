@@ -3,10 +3,11 @@ Attraction suggestion tool for the VW California AI Trip Planner.
 
 Suggests interesting points of interest (POI) along a planned route by:
 1. Decoding the encoded polyline for each day's route
-2. Sampling the polyline at regular intervals (~30 km)
+2. Sampling the polyline at regular intervals (~50 km, 25 km radius)
 3. Calling Google Maps Places Nearby API at each sample point
 4. Deduplicating results by place_id
-5. Grouping results by day and returning with photo URLs
+5. Picking places spread evenly along each day's route (not only near
+   the day's start/end) and grouping them by day
 
 See: architecture/routing_sop.md
 """
@@ -77,8 +78,8 @@ def suggest_attractions(
     trip_id,
     preferences=None,
     limit_per_day=8,
-    sample_every_km=30,
-    search_radius_m=20000,
+    sample_every_km=50,
+    search_radius_m=25000,
     schedules=None,
 ):
     """
@@ -187,17 +188,16 @@ def suggest_attractions(
                 gmaps, sample_points, types_to_search, search_radius_m, gmaps_key
             )
 
+        # Spread picks over the whole day's route, not just the most-reviewed
+        # places (which are always the big cities at the start/end of the day).
+        # At least one place per route segment where one exists.
+        day_limit = max(limit_per_day, len(sample_points))
+        picks = _spread_along_route(
+            candidates, seen_place_ids, max(0, day_limit - len(existing_attractions))
+        )
+
         # Start with already saved attractions for this day
-        day_attractions = list(existing_attractions)
-        for place in candidates:
-            pid = place.get("place_id")
-            if pid and pid in seen_place_ids:
-                continue
-            if pid:
-                seen_place_ids.add(pid)
-            day_attractions.append(place)
-            if len(day_attractions) >= max(limit_per_day, len(existing_attractions)):
-                break
+        day_attractions = list(existing_attractions) + picks
 
         # Sort day attractions by number of reviews (user_ratings_total) descending,
         # with rating as secondary tiebreaker.
@@ -380,7 +380,9 @@ def _fetch_candidates(gmaps, sample_points, types_to_search,
     Query Google Maps Places API for POI near each sample point.
 
     Uses ``places_nearby`` (one call per sample, type='tourist_attraction')
-    to avoid rate-limit and latency issues. Additional specific types are
+    to avoid rate-limit and latency issues. Every sample point is queried
+    (no early stop), so the whole route is covered; each candidate carries
+    ``_seg`` — the index of the sample point it was found at. Additional specific types are
     fetched only when the caller passed explicit preferences.
 
     Args:
@@ -406,7 +408,7 @@ def _fetch_candidates(gmaps, sample_points, types_to_search,
         # Specific preferences — use up to 3 types
         query_types = types_to_search[:3]
 
-    for lat, lng in sample_points:
+    for seg, (lat, lng) in enumerate(sample_points):
         # Check PostGIS spatial cache first
         db_pois = get_cached_attractions_near(
             lat=lat,
@@ -425,12 +427,10 @@ def _fetch_candidates(gmaps, sample_points, types_to_search,
                 if not pid or pid in local_seen:
                     continue
                 local_seen.add(pid)
-                candidates.append(p)
+                candidates.append({**p, "_seg": seg})
             found_in_cache = True
 
         if found_in_cache:
-            if len(candidates) >= 100:
-                break
             continue
 
         # If cache miss or insufficient POIs, query Google Maps Places Nearby
@@ -453,7 +453,7 @@ def _fetch_candidates(gmaps, sample_points, types_to_search,
                         continue
                     local_seen.add(pid)
                     mapped = _map_place(place, gmaps_key if maps_allows("places_rich") else None)
-                    candidates.append(mapped)
+                    candidates.append({**mapped, "_seg": seg})
                     newly_fetched.append(mapped)
 
             except Exception as e:
@@ -461,9 +461,6 @@ def _fetch_candidates(gmaps, sample_points, types_to_search,
                     f"[suggest_attractions] Places Nearby error "
                     f"({place_type} at {lat:.3f},{lng:.3f}): {e}"
                 )
-            # Hard limit: stop early if we already have plenty of candidates
-            if len(candidates) >= 100:
-                break
 
         # Persist newly fetched POIs to PostgreSQL for future queries
         if newly_fetched:
@@ -471,9 +468,6 @@ def _fetch_candidates(gmaps, sample_points, types_to_search,
                 save_cached_attractions(newly_fetched)
             except Exception as e:
                 print(f"[suggest_attractions] Failed to cache POIs: {e}")
-
-        if len(candidates) >= 100:
-            break
 
     # Sort by number of reviews (user_ratings_total) descending,
     # with rating as secondary tiebreaker.
@@ -487,6 +481,52 @@ def _fetch_candidates(gmaps, sample_points, types_to_search,
 
     return candidates
 
+
+
+def _spread_along_route(candidates, seen_place_ids, limit):
+    """
+    Pick up to ``limit`` places spread evenly along the route.
+
+    Candidates are grouped by route segment (``_seg``, the sample point they
+    were found at). Round-robin over segments: each round takes the most
+    reviewed unused place of every segment, strongest segments first, so
+    every part of the route gets a place before any segment gets a second.
+    Picked place_ids are added to ``seen_place_ids`` (global dedup across days).
+    The internal ``_seg`` key is removed from the returned places.
+    """
+    if limit <= 0:
+        return []
+
+    def _score(p):
+        return (p.get("user_ratings_total") or 0, p.get("rating") or 0)
+
+    by_seg = {}
+    for place in candidates:
+        by_seg.setdefault(place.get("_seg", 0), []).append(place)
+    queues = [sorted(v, key=_score, reverse=True) for _, v in sorted(by_seg.items())]
+
+    picks = []
+    while len(picks) < limit and any(queues):
+        # Best remaining place per segment, strongest segments first this round
+        round_order = sorted(
+            (i for i, q in enumerate(queues) if q),
+            key=lambda i: _score(queues[i][0]),
+            reverse=True,
+        )
+        for i in round_order:
+            q = queues[i]
+            while q:
+                place = q.pop(0)
+                pid = place.get("place_id")
+                if pid and pid in seen_place_ids:
+                    continue
+                if pid:
+                    seen_place_ids.add(pid)
+                picks.append({k: v for k, v in place.items() if k != "_seg"})
+                break
+            if len(picks) >= limit:
+                break
+    return picks
 
 
 def _map_place(place, gmaps_key):
